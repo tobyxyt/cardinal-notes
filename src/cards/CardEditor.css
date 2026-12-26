@@ -1,5 +1,47 @@
-.card-workspace { grid-template-columns: minmax(0, 1fr); }
-.card-editor { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface); }
+.card-workspace { grid-template-columns: minmax(0, 1fr); -webkit-user-select: none; user-select: none; }
+.card-workspace :is(input, textarea) { -webkit-user-select: text; user-select: text; }
+.card-editor {
+  position: relative; min-width: 0; min-height: 0; overflow: hidden;
+  background: #e9e9ef; isolation: isolate;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+.card-editor :is(input, textarea, [contenteditable=true]), .leafer-text-editor {
+  -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
+}
+.card-paper { position: absolute; background-color: #fffefa; box-shadow: 0 1px 5px #29253726; pointer-events: none; }
+.paper-handle, .paper-dimensions {
+  position: absolute; transform: translate(-50%, -50%); z-index: 1;
+  background: var(--surface); border-radius: 20px; color: var(--accent); border: 1px solid var(--line);
+}
+.paper-handle { width: 32px; height: 32px; display: grid; place-items: center; padding: 0; touch-action: none; }
+.paper-handle svg { width: 18px; height: 18px; }
+.paper-handle:hover, .card-zoom [aria-expanded=true] { background: var(--selected); color: var(--accent); }
+.paper-dimensions { left: 50%; top: 50%; padding: 6px 12px; font-size: 13px; pointer-events: none; }
+.card-zoom, .card-save-error, .card-tool-dock { z-index: 2; }
+.card-zoom { z-index: 3; align-items: center; }
+.paper-menu {
+  position: absolute; left: 0; top: calc(100% + 6px); padding: 12px; width: min(276px, 100cqi - 26px);
+  display: grid; gap: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+  color: var(--muted); font-size: 12px; box-shadow: 0 6px 22px #2925371f;
+}
+.paper-menu strong { color: var(--ink); font-size: 14px; }
+.paper-menu > div { display: flex; justify-content: space-between; gap: 4px; align-items: center; }
+.paper-menu button {
+  flex: 1; background: var(--chrome); border: 0; padding: 5px 3px; border-radius: 8px; min-height: 36px;
+  cursor: pointer; color: var(--ink); font: inherit;
+}
+.paper-menu button:disabled { opacity: .45; cursor: default; }
+.paper-menu button:hover, .paper-menu button[aria-pressed=true] { background: var(--selected); color: var(--accent); }
+.paper-menu button[aria-pressed=true] { outline: 1.5px solid var(--focus); }
+.card-zoom .paper-menu button[aria-pressed=true] { background: var(--selected); color: var(--accent); }
+.paper-menu button span { display: block; height: 42px; margin: 0 2px 6px; background-color: #fffefa; border: 1px solid var(--line); border-radius: 5px; }
+.card-transform { font-size: 12px; }
+.card-transform input {
+  width: 52px; border: 1px solid var(--line); border-radius: 6px; padding: 5px 3px; color: var(--ink);
+  text-align: center; font: inherit; appearance: textfield; background: var(--chrome);
+}
+.card-transform input::-webkit-inner-spin-button { appearance: none; }
+.card-transform .text-button { font-size: 12px; padding-inline: 8px; }
 .card-surface { position: absolute; inset: 0; outline: none; isolation: isolate; overflow: hidden; }
 .card-tool-dock {
   position: absolute;

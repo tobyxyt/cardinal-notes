@@ -13,6 +13,7 @@ type PdfWorkspaceProps = {
   reading: Record<string, PdfView>
   onReadingChange: (pdfId: string, view: PdfView) => void
   onImport: () => void
+  editingRegion: PdfRegion | null
   selectionMode: PdfRegionMode | null
   onStartSelection: () => void
   onCancelSelection: () => void

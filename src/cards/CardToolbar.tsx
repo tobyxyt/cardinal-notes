@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { goodNotesId, perfectFreehand, type EditorSnapshot, type NoteEditor } from '../editor'
+import { goodNotesId, perfectFreehand, type EditorSnapshot, type NoteEditor, type NoteObject } from '../editor'
 import type { PdfRegion } from '../pdf/pdfRegion'
 import { regionIn } from './pdfReferenceIndex'
 import WorkspaceIcon from '../WorkspaceIcon'
@@ -15,17 +15,37 @@ const tools = [
   ['ellipse', '椭圆', 'M2 10a8 7 0 1 0 16 0 8 7 0 1 0-16 0'],
 ] as const
 
-function ZoomControls({ editor }: { editor: NoteEditor }) {
-  const percent = useSyncExternalStore(editor.subscribe, () => Math.round(editor.getSnapshot().viewport.zoom * 100))
-  return (
-    <div className="card-zoom">
-      <button className="tool-button" aria-label="缩小画布" onClick={() => editor.zoomBy(0.8)}><WorkspaceIcon name="minus" /></button>
-      <button className="text-button" title="回到画布原点" onClick={() => editor.setViewport({ x: 0, y: 0, zoom: 1 })}>
-        {percent}%
-      </button>
-      <button className="tool-button" aria-label="放大画布" onClick={() => editor.zoomBy(1.25)}><WorkspaceIcon name="plus" /></button>
-    </div>
-  )
+function TransformOptions({ editor, object, lock }: { editor: NoteEditor; object: NoteObject; lock: boolean }) {
+  const { scaleX, rotation } = object.transform
+  const percent = Math.abs(scaleX / (object.original?.scaleX ?? 1)) * 100
+  function input(action: 'scale' | 'angle', label: string, value: number, unit: string) {
+    const display = +value.toFixed(2)
+    return <span className="card-option">
+      <label>{label} <input key={object.id + ':' + display} type="number" step="any" defaultValue={display}
+        aria-label={'元素' + label} inputMode="decimal"
+        onKeyDown={event => {
+          if (event.key === 'Escape') event.currentTarget.value = String(display)
+          if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur()
+        }}
+        onBlur={event => {
+          const field = event.currentTarget
+          const next = field.valueAsNumber
+          field.value = String(display)
+          if (Number.isFinite(next) && next !== display && editor.getSnapshot().selection[0] === object.id)
+            editor.transformSelection(action, next)
+        }} />{unit}</label>
+      <button className="tool-button" title={'恢复' + label} aria-label={'恢复' + label}
+        onClick={() => editor.transformSelection(action)}>↺</button>
+    </span>
+  }
+  return <div className="card-tool-bar card-transform">
+    {input('scale', '缩放', percent, '%')}
+    {input('angle', '旋转', rotation, '°')}
+    <button className="text-button" aria-pressed={lock} onClick={() => editor.setLockRatio(!lock)}>锁定比例</button>
+    <button className="text-button" onClick={() => editor.transformSelection('ratio')}>恢复比例</button>
+    <button className="text-button" onClick={() => editor.transformSelection('reset')}>恢复全部</button>
+    <button className="tool-button" aria-label="删除所选" onClick={() => editor.removeObjects([object.id])}><WorkspaceIcon name="trash" /></button>
+  </div>
 }
 
 const colors = [
@@ -93,21 +113,22 @@ function ToolOptions({ editor, state }: { editor: NoteEditor; state: Controls })
   </div>
 }
 
-type ToolbarProps = { editor: NoteEditor; open: (region: PdfRegion) => void; insert: () => void }
+type ToolbarProps = { adjust: (id: string, region: PdfRegion) => void; editor: NoteEditor; open: (region: PdfRegion) => void; insert: () => void }
 
-export default function CardToolbar({ editor, open, insert }: ToolbarProps) {
+export default function CardToolbar({ editor, open, insert, adjust }: ToolbarProps) {
   const state = useSyncExternalStore(editor.subscribe, editor.getControlsSnapshot)
   const object = state.selection.length === 1 ? editor.committedDocument.objects.find(o => o.id === state.selection[0]) : null
   const region = object && regionIn(object)
   return <>
-    <ZoomControls editor={editor} />
     <div className="card-tool-dock">
-      {!!state.selection.length && <div className="card-tool-bar">
+      {object && <TransformOptions editor={editor} object={object} lock={state.lockRatio} />}
+      {(state.selection.length > 1 || region || object?.type === 'text') && <div className="card-tool-bar">
+        {region && object && <button className="text-button" onClick={() => adjust(object.id, region)}>调整选区</button>}
         {region && <button className="text-button" onClick={() => open(region)}>跳转到 PDF 来源</button>}
         {object?.type === 'text' && <button className="text-button" onClick={() => editor.editObject(object.id)}>编辑文字</button>}
-        <button className="tool-button" aria-label="删除所选" onClick={() => editor.removeObjects(state.selection)}><WorkspaceIcon name="trash" /></button>
+        {!object && <button className="tool-button" aria-label="删除所选" onClick={() => editor.removeObjects(state.selection)}><WorkspaceIcon name="trash" /></button>}
       </div>}
-      <ToolOptions editor={editor} state={state} />
+      {!state.selection.length && <ToolOptions editor={editor} state={state} />}
       <div className="card-tool-bar card-main-tools" role="toolbar" aria-label="Card 工具">
         {tools.map(([tool, title, path]) => <button key={tool} title={title} aria-label={title} className="tool-button"
           aria-pressed={state.tool === tool} onClick={() => editor.setTool(tool)}>

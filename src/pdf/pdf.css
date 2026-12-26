@@ -132,6 +132,11 @@
   pointer-events: none;
 }
 
+.pdf-region-outline i {
+  position: absolute; width: 10px; height: 10px; border-radius: 50%;
+  border: 2px solid var(--focus); background: white; transform: translate(-50%, -50%);
+}
+
 .pdf-history-mark,
 .pdf-jump-highlight {
   position: absolute;

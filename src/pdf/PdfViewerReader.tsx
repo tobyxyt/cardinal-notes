@@ -19,6 +19,7 @@ type PdfViewerReaderProps = {
   workspaceId: string
   initialView?: PdfView
   onReadingChange: (pdfId: string, view: PdfView) => void
+  editingRegion: PdfRegion | null
   selectionMode: PdfRegionMode | null
   onStartSelection: () => void
   onCancelSelection: () => void
@@ -37,7 +38,7 @@ function tapAction(event: PointerEvent<HTMLButtonElement>, action: () => void) {
 }
 
 export default function PdfViewerReader({
-  id, workspaceId, initialView, onReadingChange, selectionMode, onStartSelection, onCancelSelection, onConfirmRegion, references, destination, onOpenCard,
+  id, workspaceId, initialView, onReadingChange, selectionMode, editingRegion, onStartSelection, onCancelSelection, onConfirmRegion, references, destination, onOpenCard,
 }: PdfViewerReaderProps) {
   const container = useRef<HTMLDivElement>(null)
   const viewerRef = useRef<PDFViewer | null>(null)
@@ -197,7 +198,7 @@ export default function PdfViewerReader({
     }
   }, [id, workspaceId])
 
-  const { region, outline } = usePdfRegionSelection(id, selectionMode, container, viewerRef)
+  const { region, outline } = usePdfRegionSelection(id, selectionMode, container, viewerRef, editingRegion, ready)
 
   function confirm(region: PdfRegion) {
     // A touch release can be followed by a synthesized click.
@@ -240,7 +241,7 @@ export default function PdfViewerReader({
                 onClick={() => confirm(region)}
                 onPointerUp={(event) => tapAction(event, () => confirm(region))}
               >
-                {selectionMode === 'create' ? '创建 Card' : '插入当前 Card'}
+                {selectionMode === 'create' ? '创建 Card' : selectionMode === 'edit' ? '确认修改' : '插入当前 Card'}
               </button>
             ) : <span role="status">在单页内拖动选区</span>}
             <button
@@ -276,7 +277,10 @@ export default function PdfViewerReader({
           viewerRef={viewerRef}
           onOpenCard={onOpenCard}
         />
-        {outline && <div className="pdf-region-outline" style={outline} aria-hidden="true" />}
+        {outline && <div className="pdf-region-outline" style={outline} aria-hidden="true">
+          {selectionMode === 'edit' && [0, 50, 100].flatMap(x => [0, 50, 100].map(y =>
+            x === 50 && y === 50 ? null : <i key={x + '-' + y} style={{ left: x + '%', top: y + '%' }} />))}
+        </div>}
       </div>
     </div>
   )

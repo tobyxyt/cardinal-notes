@@ -48,7 +48,7 @@ function transaction<T>(db: IDBDatabase, mode: IDBTransactionMode, run: (
 export function parseCanvas(value: unknown): CanvasData {
   const canvas = value as CanvasData
   const view = canvas?.viewport
-  if (!view || ![view.x, view.y, view.zoom].every(Number.isFinite) || view.zoom < 0.1 || view.zoom > 8) {
+  if (!view || ![view.x, view.y, view.zoom].every(Number.isFinite) || view.zoom < 0.01 || view.zoom > 8) {
     throw new Error('画布视图无效。')
   }
   return { document: parseDocument(canvas.document), viewport: { x: view.x, y: view.y, zoom: view.zoom } }
@@ -137,11 +137,13 @@ export function matchesLiveCanvas(data: CanvasData | null, live: LiveCanvas) {
   const { document, viewport } = data ?? { document: emptyDocument(), viewport: initialView }
   // Creators and the document parser may insert keys in different orders.
   return viewport.x === live.viewport.x && viewport.y === live.viewport.y && viewport.zoom === live.viewport.zoom &&
-    document.version === live.document.version && document.paper.width === live.document.paper.width &&
+    document.version === live.document.version && document.paper.x === live.document.paper.x &&
+    document.paper.y === live.document.paper.y && document.paper.background === live.document.paper.background && document.paper.width === live.document.paper.width &&
     document.paper.height === live.document.paper.height && document.objects.length === live.document.objects.length &&
     document.objects.every((object, index) => {
       const expected = live.document.objects[index]
       return object.id === expected.id && object.type === expected.type &&
+        JSON.stringify(object.original) === JSON.stringify(expected.original) &&
         JSON.stringify(object.transform) === JSON.stringify(expected.transform) &&
         JSON.stringify(object.data) === JSON.stringify(expected.data)
     })
@@ -222,7 +224,7 @@ export async function openCanvas(key: string) {
       },
     }
   }
-  return { data, watch }
+  return { data, watch, fresh: !saved.token && !recovery }
 }
 
 export async function deleteCanvas(key: string) {

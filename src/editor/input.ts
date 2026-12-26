@@ -3,7 +3,15 @@ import type { PointerSample, ToolGesture } from './extensions.js'
 
 export interface Viewport extends Point { zoom: number }
 
+export interface FingerDrag {
+  move(point: Point): void
+  end(cancelled: boolean): void
+}
+
 interface InputTarget {
+  tap(point: Point): void
+  fingerDrag(point: Point): FingerDrag | undefined
+  clearTouchSelection(): void
   getViewport(): Viewport
   twoFingerPan(): boolean
   liveInk(): boolean
@@ -15,7 +23,7 @@ interface InputTarget {
 }
 
 export function zoomAt(view: Viewport, anchor: Point, zoom: number): Viewport {
-  zoom = Math.max(0.1, Math.min(8, zoom))
+  zoom = Math.max(0.01, Math.min(8, zoom))
   const ratio = zoom / view.zoom
   return { zoom, x: anchor.x - (anchor.x - view.x) * ratio, y: anchor.y - (anchor.y - view.y) * ratio }
 }
@@ -37,6 +45,14 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
   let pendingView: Viewport | undefined
   let touchRect: DOMRect | undefined
   let dragging = false
+  let single = false
+  let fingerDrag: FingerDrag | undefined
+  const finishDrag = (cancelled: boolean) => {
+    const drag = fingerDrag
+    fingerDrag = undefined
+    single = false
+    drag?.end(cancelled)
+  }
   let space = false
 
   let pending: PointerSample[] = []
@@ -93,6 +109,7 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     frame = undefined
     pendingView = undefined
     pending = []
+    finishDrag(true)
     const prior = active
     active = undefined
     prior?.gesture?.cancel?.()
@@ -122,7 +139,10 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     if (active || nativeId !== undefined || fingers.has(id)) return
     if (!fingers.size) {
       dragging = false
+      single = true
       touchRect = host.getBoundingClientRect()
+    } else {
+      finishDrag(true)
     }
     // A broad thumb is still a valid pinch partner. Only suppress solo pan.
     fingers.set(id, { ...local(e, touchRect), broad: broad(e) })
@@ -134,9 +154,11 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     const view = pendingView ?? target.getViewport()
     if (fingers.size === 1) {
       if (!dragging && broad(e)) prior.broad = true
-      if (!target.twoFingerPan() && !prior.broad) {
-        if (!dragging && distance(prior, point) < 2) return
-        dragging = true
+      if (!dragging && distance(prior, point) < 6) return
+      if (single && !dragging && !prior.broad) fingerDrag = target.fingerDrag({ x: prior.x, y: prior.y })
+      dragging = true
+      if (fingerDrag) fingerDrag.move(point)
+      else if (!target.twoFingerPan() && !prior.broad) {
         schedule()
         pendingView = { ...view, x: view.x + point.x - prior.x, y: view.y + point.y - prior.y }
       }
@@ -154,8 +176,12 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     }
     Object.assign(prior, point)
   }
-  const endFinger = (id: number) => {
-    if (!fingers.delete(id)) return
+  const endFinger = (id: number, cancelled: boolean) => {
+    const point = fingers.get(id)
+    if (!point) return
+    fingers.delete(id)
+    if (single && !cancelled && !dragging && !point.broad) target.tap(point)
+    finishDrag(cancelled)
     pinch = undefined
     flushView()
     if (fingers.size === 1 && dragging) fingers.values().next().value!.broad = false
@@ -165,12 +191,16 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     event.stopPropagation()
     // Cancel the parallel WebKit touch stream only on the drawing surface.
     // Continue tracking fingers below for the editor's own pan and pinch.
-    if (event.cancelable && target.pointerMode(false, 'pen') === 'ink') event.preventDefault()
+    if (event.cancelable) event.preventDefault()
     if (!nativeTouch) return
     // Reconcile missing ends too (for example after a system gesture).
     const contacts = Array.from(event.touches)
     for (const id of fingers.keys()) {
-      if (!contacts.some(t => t.identifier === id)) endFinger(id)
+      if (!contacts.some(t => t.identifier === id)) {
+        const released = Array.from(event.changedTouches).find(t => t.identifier === id)
+        if (released && event.type === 'touchend' && single) moveFinger(id, released)
+        endFinger(id, event.type !== 'touchend' || !released)
+      }
     }
     if (event.type === 'touchstart') {
       for (const t of Array.from(event.changedTouches)) {
@@ -229,6 +259,8 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
       claim(event)
       return
     }
+    finishDrag(true)
+    target.clearTouchSelection()
     host.focus({ preventScroll: true })
     // Once a pen starts, existing contacts stay parked until they lift.
     flushView()
@@ -294,7 +326,10 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
       return
     }
     consume(event)
-    if (!nativeTouch && event.pointerType === 'touch') endFinger(id)
+    if (!nativeTouch && event.pointerType === 'touch') {
+      if (!cancelled && single) moveFinger(id, event)
+      endFinger(id, cancelled)
+    }
     if (id === active?.id) finishGesture(cancelled && !(active.inkEnd && target.liveInk()), cancelled ? undefined : event)
   }
   doc.addEventListener('pointerup', event => end(event, false), capture)
@@ -367,6 +402,8 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
 
   function complete() {
     flush()
+    finishDrag(false)
+    fingers.clear()
     if (active?.inkEnd) finishGesture(false)
     if (nativeId !== undefined) {
       nativeId = undefined

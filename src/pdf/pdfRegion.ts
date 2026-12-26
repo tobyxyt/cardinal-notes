@@ -8,7 +8,7 @@ export type PdfRegion = {
   rotation: number
 }
 
-export type PdfRegionMode = 'create' | 'insert'
+export type PdfRegionMode = 'create' | 'insert' | 'edit'
 
 export function regionSize(region: PdfRegion) {
   const width = region.xMax - region.xMin

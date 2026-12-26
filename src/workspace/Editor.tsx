@@ -13,6 +13,7 @@ import { saveView, showPane, updateTab, pruneDocuments, type DocumentKind } from
 
 const PdfWorkspace = lazy(() => import('../pdf/PdfWorkspace'))
 type RegionTarget = { mode: 'create' } | { mode: 'insert'; cardId: string }
+  | { mode: 'edit'; cardId: string; id: string; region: PdfRegion }
 
 export default function Editor({
   cards, onPdfImportingChange, sessions, page, onOpenDocument, onDeleteDocument,
@@ -51,9 +52,13 @@ export default function Editor({
 
   useEffect(() => {
     setSelection((current) => current && (current.workspaceId !== workspaceId ||
-      (current.target.mode === 'insert' && current.target.cardId !== activeCardId)) ? null : current)
+      (current.target.mode !== 'create' && current.target.cardId !== activeCardId)) ? null : current)
     setSource((current) => current?.workspaceId === workspaceId ? current : null)
   }, [workspaceId, activeCardId])
+
+  useEffect(() => {
+    if (target?.mode === 'edit' && (!destination || pdf.sourceError)) setSelection(null)
+  }, [target, destination, pdf.sourceError])
 
   function setTarget(next: RegionTarget | null) {
     setSelection(next ? { workspaceId, target: next } : null)
@@ -101,7 +106,9 @@ export default function Editor({
   function confirmRegion(region: PdfRegion) {
     if (!target) return
     revealPane('card')
-    cards.current?.placePdfRegion(region, target.mode === 'insert' ? target.cardId : undefined)
+    if (target.mode === 'edit') {
+      cards.current?.adjustRegion(target.cardId, target.id, target.region, region)
+    } else cards.current?.placePdfRegion(region, target.mode === 'insert' ? target.cardId : undefined)
     setTarget(null)
   }
 
@@ -121,7 +128,8 @@ export default function Editor({
                 reading={session.reading}
                 onReadingChange={(id, view) => { void update(workspaceId, (current) => saveView(current, id, view)) }}
                 onImport={selectPdfFiles}
-                selectionMode={target?.mode ?? null}
+                editingRegion={target?.mode === 'edit' ? target.region : null}
+                selectionMode={target?.mode === 'edit' && target.region.pdfId !== pdf.activeId ? null : target?.mode ?? null}
                 onStartSelection={() => setTarget({ mode: 'create' })}
                 onCancelSelection={() => setTarget(null)}
                 onConfirmRegion={confirmRegion}
@@ -133,6 +141,11 @@ export default function Editor({
           card={(
             <CardWorkspace
               ref={cards}
+              onAdjust={(cardId, id, region) => {
+                revealPane('pdf')
+                setSource({ workspaceId, region })
+                setTarget({ mode: 'edit', cardId, id, region })
+              }}
               onStartPdfRegion={(cardId) => {
                 revealPane('pdf')
                 setTarget({ mode: 'insert', cardId })

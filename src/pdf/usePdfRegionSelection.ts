@@ -11,6 +11,8 @@ export function usePdfRegionSelection(
   mode: PdfRegionMode | null,
   container: RefObject<HTMLDivElement | null>,
   viewerRef: RefObject<PDFViewer | null>,
+  initial: PdfRegion | null,
+  ready: boolean,
 ) {
   const [region, setRegion] = useState<PdfRegion | null>(null)
   const [outline, setOutline] = useState<Outline | null>(null)
@@ -20,11 +22,12 @@ export function usePdfRegionSelection(
     setOutline(null)
     const surface = container.current
     const viewer = viewerRef.current
-    if (!mode || !surface || !viewer) return
+    if (!mode || !surface || !viewer || !ready || (mode === 'edit' && initial?.pdfId !== pdfId)) return
 
     const controller = new AbortController()
     const { signal } = controller
-    let draft: PdfRegion | null = null
+    let draft = mode === 'edit' ? initial : null
+    let edit: { before: PdfRegion; rect: Outline; x: number; y: number; horizontal: number; vertical: number } | null = null
     let drag: { id: number; pageNumber: number; rotation: number; x: number; y: number } | null = null
 
     function pdfPoint(event: PointerEvent, geometry: PdfPageGeometry) {
@@ -46,6 +49,26 @@ export function usePdfRegionSelection(
 
     function onDown(event: PointerEvent) {
       if (!event.isPrimary || event.button !== 0 || !(event.target instanceof Element)) return
+      if (drag) return
+      if (mode === 'edit' && draft) {
+        const rect = projectedOutline()
+        if (!rect) return
+        const origin = surface!.getBoundingClientRect()
+        const x = event.clientX - origin.left - rect.left, y = event.clientY - origin.top - rect.top
+        const radius = event.pointerType === 'touch' ? 18 : 10
+        if (x < -radius || y < -radius || x > rect.width + radius || y > rect.height + radius) return
+        const edge = (n: number, size: number) => {
+          const margin = Math.min(radius, size / 3)
+          return n <= margin ? -1 : n >= size - margin ? 1 : 0
+        }
+        edit = { before: draft, rect, x: event.clientX, y: event.clientY,
+          horizontal: edge(x, rect.width), vertical: edge(y, rect.height) }
+        drag = { id: event.pointerId, pageNumber: draft.pageNumber, rotation: draft.rotation, x, y }
+        event.stopPropagation()
+        surface!.setPointerCapture(event.pointerId)
+        setRegion(null)
+        return
+      }
       const pageNumber = Number(event.target.closest('.page[data-page-number]')?.getAttribute('data-page-number'))
       const geometry = pdfPageGeometry(viewer!, pageNumber)
       if (!geometry) return
@@ -65,6 +88,29 @@ export function usePdfRegionSelection(
       if (!drag || drag.id !== event.pointerId) return
       const geometry = pdfPageGeometry(viewer!, drag.pageNumber)
       if (!geometry) return
+      if (edit) {
+        const { bounds, viewport } = geometry
+        const origin = surface!.getBoundingClientRect()
+        const { rect, horizontal, vertical } = edit
+        const axis = (start: number, size: number, delta: number, limit: number, edge: number) => {
+          let end = start + size
+          if (edge < 0) start = Math.max(0, Math.min(end - 4, start + delta))
+          if (edge > 0) end = Math.min(limit, Math.max(start + 4, end + delta))
+          if (!horizontal && !vertical) {
+            start = Math.max(0, Math.min(limit - size, start + delta))
+            end = start + size
+          }
+          return [start, end]
+        }
+        const [l, r] = axis(rect.left + origin.left - bounds.left, rect.width, event.clientX - edit.x, bounds.width, horizontal)
+        const [t, b] = axis(rect.top + origin.top - bounds.top, rect.height, event.clientY - edit.y, bounds.height, vertical)
+        const [x1, y1] = viewport.convertToPdfPoint(l * viewport.width / bounds.width, t * viewport.height / bounds.height)
+        const [x2, y2] = viewport.convertToPdfPoint(r * viewport.width / bounds.width, b * viewport.height / bounds.height)
+        draft = { ...edit.before, xMin: Math.min(x1, x2), yMin: Math.min(y1, y2),
+          xMax: Math.max(x1, x2), yMax: Math.max(y1, y2) }
+        redraw()
+        return
+      }
       const [x, y] = pdfPoint(event, geometry)
       draft = {
         pdfId,
@@ -82,7 +128,8 @@ export function usePdfRegionSelection(
       if (drag?.id !== event.pointerId) return
       onMove(event)
       const box = projectedOutline()
-      if (!box || box.width < 4 || box.height < 4) draft = null
+      if (!box || box.width < 3.99 || box.height < 3.99) draft = edit?.before ?? null
+      edit = null
       drag = null
       setRegion(draft)
       redraw()
@@ -91,10 +138,14 @@ export function usePdfRegionSelection(
     function onCancel(event: PointerEvent) {
       if (drag?.id !== event.pointerId) return
       drag = null
-      draft = null
+      draft = edit?.before ?? null
+      edit = null
+      setRegion(draft)
       redraw()
     }
 
+    setRegion(draft)
+    redraw()
     surface.addEventListener('pointerdown', onDown, { capture: true, signal })
     surface.addEventListener('pointermove', onMove, { signal })
     surface.addEventListener('pointerup', onUp, { signal })
@@ -112,7 +163,7 @@ export function usePdfRegionSelection(
       resize.disconnect()
       if (drag && surface.hasPointerCapture(drag.id)) surface.releasePointerCapture(drag.id)
     }
-  }, [pdfId, mode, container, viewerRef])
+  }, [pdfId, mode, container, viewerRef, initial, ready])
 
   return mode ? { region, outline } : { region: null, outline: null }
 }

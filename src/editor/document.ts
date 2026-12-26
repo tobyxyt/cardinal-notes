@@ -9,10 +9,13 @@ export interface Transform extends Point {
   skewX: number
   skewY: number
 }
-export interface Paper { width: number; height: number }
+export const backgrounds = ['blank', 'grid', 'lines', 'dots'] as const
+export type PaperBackground = typeof backgrounds[number]
+export interface Paper extends Point { width: number; height: number; background?: PaperBackground }
 export interface NoteObject<D extends ObjectData = ObjectData> {
   id: string
   type: string
+  original?: Pick<Transform, 'scaleX' | 'scaleY' | 'rotation'>
   transform: Transform
   data: D
 }
@@ -36,8 +39,9 @@ export function isJson(value: unknown, depth = 0): value is Json {
 }
 
 export function validPaper(value: unknown): value is Paper {
-  return record(value) && positive(value.width) && positive(value.height)
-    && value.width >= 64 && value.height >= 64 && value.width <= 10000 && value.height <= 10000
+  return record(value) && number(value.x) && number(value.y) && positive(value.width) && positive(value.height)
+    && (value.background === undefined || backgrounds.some(item => item === value.background))
+    && value.width >= 64 && value.height >= 64
 }
 
 export function validTransform(value: unknown): value is Transform {
@@ -48,12 +52,18 @@ export function validTransform(value: unknown): value is Transform {
 export function validObject(value: unknown): value is NoteObject {
   return record(value) && typeof value.id === 'string' && value.id.length > 0
     && typeof value.type === 'string' && value.type.length > 0 && validTransform(value.transform)
+    && (value.original === undefined || (record(value.original) && number(value.original.rotation)
+      && number(value.original.scaleX) && value.original.scaleX !== 0 && number(value.original.scaleY) && value.original.scaleY !== 0))
     && record(value.data) && isJson(value.data)
 }
 
 export function parseDocument(source: string | NoteDocument): NoteDocument {
   const value: unknown = typeof source === 'string' ? JSON.parse(source) : source
-  if (!record(value) || value.version !== 1 || !validPaper(value.paper) || !Array.isArray(value.objects)) {
+  if (!record(value) || value.version !== 1 || !record(value.paper) || !Array.isArray(value.objects)) {
+    throw new Error('Invalid document.')
+  }
+  const paper = { x: 0, y: 0, ...value.paper }
+  if (!validPaper(paper)) {
     throw new Error('Expected a version 1 document with a valid paper size and objects.')
   }
   const ids = new Set<string>()
@@ -62,12 +72,15 @@ export function parseDocument(source: string | NoteDocument): NoteDocument {
     ids.add(object.id)
     const { id, type, transform, data } = object
     const { x, y, scaleX, scaleY, rotation, skewX, skewY } = transform
-    return { id, type, transform: { x, y, scaleX, scaleY, rotation, skewX, skewY }, data: structuredClone(data) }
+    // Before baselines were stored, the first available transform is the best reference.
+    const base = object.original ?? transform
+    const original = { scaleX: base.scaleX, scaleY: base.scaleY, rotation: base.rotation }
+    return { id, type, original, transform: { x, y, scaleX, scaleY, rotation, skewX, skewY }, data: structuredClone(data) }
   })
-  return { version: 1, paper: { width: value.paper.width, height: value.paper.height }, objects }
+  return { version: 1, paper: { x: paper.x, y: paper.y, width: paper.width, height: paper.height, background: paper.background ?? 'blank' }, objects }
 }
 
-export const emptyDocument = (): NoteDocument => ({ version: 1, paper: { width: 900, height: 1100 }, objects: [] })
+export const emptyDocument = (): NoteDocument => ({ version: 1, paper: { x: 0, y: 0, width: 900, height: 1100, background: 'blank' }, objects: [] })
 
 // Documents are immutable inside the editor. History shares unchanged objects and image strings.
 export class History<T> {

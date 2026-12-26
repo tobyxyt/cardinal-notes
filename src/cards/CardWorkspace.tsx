@@ -6,11 +6,12 @@ import { flushSync } from 'react-dom'
 import type { Tabs } from '../workspace/workspaceStorage'
 import CardEditor from './CardEditor'
 import CardList from './CardList'
-import { insertPdfRegion } from './PdfRegionShape'
+import { insertPdfRegion, recrop } from './PdfRegionShape'
 import { useCardPdfReferences } from './useCardPdfReferences'
 import { CARD_LIST_KEY, finishDeletion, loadCards, makeCard, saveCards, type Card, type CardListState } from './cardStorage'
 
 export type CardWorkspaceActions = {
+  adjustRegion: (cardId: string, id: string, previous: PdfRegion, region: PdfRegion) => void
   placePdfRegion: (region: PdfRegion, cardId?: string) => void
   removeCard: (cardId: string) => Promise<void>
   captureCanvas: () => LiveCanvas | null | undefined
@@ -18,6 +19,7 @@ export type CardWorkspaceActions = {
 
 type CardWorkspaceProps = {
   ref: Ref<CardWorkspaceActions>
+  onAdjust: (cardId: string, id: string, region: PdfRegion) => void
   onStartPdfRegion: (cardId: string) => void
   tabs: Tabs
   onOpenCard: (cardId: string) => void
@@ -29,7 +31,7 @@ type CardWorkspaceProps = {
 }
 
 export default function CardWorkspace({
-  ref, tabs, onOpenCard, onCloseCard, onStartPdfRegion, onOpenPdfSource, onReferencesChange, onReferenceStatusChange, onCardsChange,
+  ref, tabs, onOpenCard, onCloseCard, onAdjust, onStartPdfRegion, onOpenPdfSource, onReferencesChange, onReferenceStatusChange, onCardsChange,
 }: CardWorkspaceProps) {
   const [cards, setCards] = useState(loadCards)
   const activeCard = cards.items.find((card) => card.id === tabs.activeId)
@@ -67,6 +69,10 @@ export default function CardWorkspace({
       if (current?.cardId !== activeCard.id) return undefined
       current.checkpoint()
       return { persistenceKey: activeCard.persistenceKey, document: current.editor.committedDocument, viewport: current.editor.getSnapshot().viewport }
+    },
+    adjustRegion(cardId, id, previous, region) {
+      const current = mounted.current
+      if (current?.cardId === cardId) recrop(current.editor, id, previous, region)
     },
     placePdfRegion(region, cardId) {
       if (!cardId) {
@@ -160,6 +166,7 @@ export default function CardWorkspace({
       />
       {activeCard ? (
         <CardEditor key={activeCard.persistenceKey} card={activeCard} onEditorMount={onEditorMount}
+          onAdjust={(id, region) => onAdjust(activeCard.id, id, region)}
           onStartPdfRegion={() => onStartPdfRegion(activeCard.id)} onOpenPdfSource={onOpenPdfSource} />
       ) : <div className="pdf-empty"><strong>打开或新建 Card</strong></div>}
     </div>

@@ -22,7 +22,13 @@ export function pdfRegionDefinition(open: (region: PdfRegion) => void): ObjectDe
 
 export function insertPdfRegion(editor: NoteEditor, region: PdfRegion) {
   const { width, height } = regionSize(region)
-  const view = editor.getViewportBounds()
+  const viewport = editor.getViewportBounds()
+  const paper = editor.committedDocument.paper
+  const x = Math.max(viewport.x, paper.x), y = Math.max(viewport.y, paper.y)
+  const view = { x, y,
+    width: Math.min(viewport.x + viewport.width, paper.x + paper.width) - x,
+    height: Math.min(viewport.y + viewport.height, paper.y + paper.height) - y,
+  }
   const scale = Math.min(2, view.width * 0.7 / width, view.height * 0.65 / height)
   const id = editor.addObject({
     type: 'pdf-region',
@@ -34,4 +40,30 @@ export function insertPdfRegion(editor: NoteEditor, region: PdfRegion) {
     data: region,
   })
   editor.select([id])
+}
+
+// Top-left corner in the source page's rotated axes. A common PDF point must
+// stay at the same canvas position even when the object itself is rotated.
+function corner(r: PdfRegion) {
+  switch (r.rotation) {
+    case 90: return [r.yMin, r.xMin]
+    case 180: return [-r.xMax, r.yMin]
+    case 270: return [-r.yMax, -r.xMax]
+    default: return [r.xMin, -r.yMax]
+  }
+}
+
+export function recrop(editor: NoteEditor, id: string, previous: PdfRegion, region: PdfRegion) {
+  const object = editor.committedDocument.objects.find(item => item.id === id)
+  if (object?.type !== 'pdf-region' || previous.pdfId !== region.pdfId || previous.pageNumber !== region.pageNumber ||
+      Object.entries(previous).some(([key, value]) => object.data[key] !== value)) return
+  const data = { ...region, rotation: previous.rotation }
+  const [x0, y0] = corner(previous), [x1, y1] = corner(data)
+  const t = object.transform
+  const dx = (x1 - x0) * t.scaleX, dy = (y1 - y0) * t.scaleY
+  const a = t.rotation * Math.PI / 180
+  editor.updateObject(id, { data, transform: {
+    x: t.x + dx * Math.cos(a) - dy * Math.sin(a),
+    y: t.y + dx * Math.sin(a) + dy * Math.cos(a),
+  } })
 }

@@ -788,6 +788,122 @@ async function verifyWorkspaceCleanup(page) {
   console.log('Permanent Library deletions pruned every workspace and protected referenced PDF sources.')
 }
 
+async function verifyPaperTouch(browser, origin) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, hasTouch: true, isMobile: true })
+  try {
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.goto(origin)
+    await openGeneral(page)
+    await waitEditor(page)
+    const surface = page.locator('.card-surface')
+    const button = name => page.getByRole('button', { name, exact: true })
+    const state = () => surface.evaluate(({ noteEditor: e }) => ({ ...e.getSnapshot(), shape: e.committedDocument.objects[0] }))
+    await button('纸张设置').tap()
+    for (const [label, value] of [['点阵', 'dots'], ['横线', 'lines'], ['空白', 'blank'], ['网格', 'grid']]) {
+      await button(label).tap()
+      expect((await state()).paper.background).toBe(value)
+    }
+    const screenshot = async name => {
+      if (process.env.PAPER_SCREENSHOTS) await page.locator('.card-editor').screenshot({ path: path.join(process.env.PAPER_SCREENSHOTS, name + '.png') })
+    }
+    await screenshot('paper')
+    await button('适应画布').tap()
+    await button('向左扩展纸张').tap()
+    expect((await state()).paper).toMatchObject({ x: -300, width: 1200 })
+    await button('撤销').tap()
+    expect((await state()).paper.x).toBe(0)
+    await button('重做').tap()
+    const id = await surface.evaluate(({ noteEditor: e }) => {
+      e.setViewport({ x: 40, y: 60, zoom: 1 })
+      return e.addObject({ type: 'rectangle', transform: { x: 120, y: 130 },
+        data: { color: '#655ab0', width: 160, height: 100 } })
+    })
+    const area = await surface.boundingBox()
+    const cdp = await context.newCDPSession(page)
+    const touch = (type, ...points) => cdp.send('Input.dispatchTouchEvent', {
+      type, touchPoints: points.map(([x, y], i) => ({ id: i + 1, x: area.x + x, y: area.y + y })),
+    })
+    const drag = async (x, y, dx, dy) => {
+      await touch('touchStart', [x, y])
+      await touch('touchMove', [x + dx, y + dy])
+      await touch('touchEnd')
+    }
+    await drag(240, 240, 24, 20)
+    expect((await state()).viewport.x).toBeCloseTo(64)
+    expect((await state()).shape.transform.x).toBe(120)
+    for (let i = 0; i < 3; i++) await page.touchscreen.tap(area.x + 264, area.y + 260)
+    expect((await state()).selection).toEqual([id])
+    expect((await state()).tool).toBe('pen')
+    expect(await page.evaluate(() => getSelection().toString())).toBe('')
+    await screenshot('touch')
+    await drag(264, 260, 20, 20)
+    expect((await state()).shape.transform.x).toBeCloseTo(140)
+    await drag(364, 330, 40, 25)
+    expect((await state()).shape.transform.scaleX).toBeCloseTo(1.25)
+    const handle = await surface.evaluate(({ noteEditor: e }) => {
+      const rect = e.app.editor.editBox.circle.getBounds('box', 'world')
+      return [rect.x + rect.width / 2, rect.y + rect.height / 2]
+    })
+    await drag(...handle, 45, -16)
+    expect(Math.abs((await state()).shape.transform.rotation)).toBeGreaterThan(5)
+    await button('恢复全部').tap()
+    expect((await state()).shape.transform).toMatchObject({ scaleX: 1, scaleY: 1, rotation: 0 })
+    expect((await state()).shape.transform.x).toBeCloseTo(160)
+    const original = (await state()).shape
+    const scaleField = page.getByLabel('元素缩放')
+    await scaleField.fill('150')
+    await scaleField.press('Enter')
+    expect((await state()).shape.transform.scaleY).toBeCloseTo(1.5)
+    const angleField = page.getByLabel('元素旋转')
+    await angleField.fill('90')
+    await angleField.press('Enter')
+    expect((await state()).shape.transform.rotation).toBeCloseTo(90)
+    await button('恢复旋转').tap()
+    await button('恢复缩放').tap()
+    expect((await state()).shape.transform.x).toBeCloseTo(original.transform.x)
+    await touch('touchStart', [280, 280])
+    await touch('touchMove', [300, 290])
+    await touch('touchStart', [300, 290], [380, 290])
+    await touch('touchMove', [280, 290], [410, 290])
+    await touch('touchEnd')
+    expect((await state()).viewport.zoom).toBeGreaterThan(1)
+    expect((await state()).shape).toEqual(original)
+    await page.reload()
+    await waitEditor(page)
+    expect((await state()).paper).toMatchObject({ x: -300, width: 1200, background: 'grid' })
+    expect((await state()).shape).toEqual(original)
+    await button('纸张设置').tap()
+    await button('收起留白').tap()
+    const trimmed = (await state()).paper
+    expect(trimmed.width).toBeCloseTo(240)
+    expect(trimmed.height).toBeCloseTo(180)
+    const edge = await button('向左扩展纸张').boundingBox()
+    await drag(edge.x + 16 - area.x, edge.y + 16 - area.y, 160, 0)
+    expect((await state()).paper.x).toBeCloseTo(original.transform.x)
+    const text = await surface.evaluate(({ noteEditor: e }) => {
+      e.undo()
+      e.undo()
+      e.setViewport({ x: 40, y: 60, zoom: 1 })
+      return e.addObject({ type: 'text', transform: { x: 80, y: 80 },
+        data: { color: '#655ab0', text: 'Touch text', fontSize: 24 } })
+    })
+    for (let i = 0; i < 4; i++) await page.touchscreen.tap(area.x + 150, area.y + 152)
+    expect((await state()).selection).toEqual([text])
+    await expect(page.locator('.leafer-text-editor')).toHaveCount(0)
+    expect(await page.evaluate(() => getSelection().toString())).toBe('')
+    for (const [type, dx, force] of [['mousePressed', 0, .3], ['mouseMoved', 40, .65], ['mouseReleased', 80, 0]]) {
+      await cdp.send('Input.dispatchMouseEvent', { type, x: area.x + 120 + dx, y: area.y + 340,
+        pointerType: 'pen', button: 'left', buttons: force ? 1 : 0, force })
+    }
+    expect((await state()).selection).toEqual([])
+    expect((await state()).objectCount).toBe(3)
+    expect(errors).toEqual([])
+    console.log('Paper backgrounds, expansion, touch select, pan, move, scale, rotate, reset and pinch passed.')
+  } finally { await context.close() }
+}
+
 async function verifyCardUi(browser, origin) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, acceptDownloads: true })
   try {
@@ -839,8 +955,9 @@ async function verifyCardUi(browser, origin) {
     await expect.poll(hover).toBe('Rect')
     await surface.click({ position: { x: 330, y: 180 } })
     await expect(page.getByLabel('删除所选')).toBeVisible()
+    const previousY = (await snapshot()).viewport.y
     await page.mouse.wheel(0, 80)
-    await expect.poll(async () => (await snapshot()).viewport.y).toBe(-80)
+    await expect.poll(async () => (await snapshot()).viewport.y).toBe(previousY - 80)
     await expect(page.getByLabel('删除所选')).toBeVisible()
     await tool('平移').click()
     await expect(options.getByLabel('仅双指平移')).toBeVisible()
@@ -1063,6 +1180,30 @@ async function verifyPdfViewer(browser, origin) {
     expect(Math.abs((jumpBounds.x - secondBounds.x) / secondBounds.width - .42)).toBeLessThan(.015)
     expect(Math.abs((jumpBounds.y - secondBounds.y) / secondBounds.height - .45)).toBeLessThan(.015)
 
+    await button('调整选区').click()
+    const outline = page.locator('.pdf-region-outline')
+    await expect(outline.locator('i')).toHaveCount(8)
+    const oldBox = await outline.boundingBox()
+    await page.mouse.move(oldBox.x, oldBox.y)
+    await page.mouse.down()
+    await page.mouse.move(oldBox.x - 26, oldBox.y - 20, { steps: 4 })
+    await page.mouse.up()
+    await button('确认修改').click()
+    const changed = (await regionShape()).find(o => o.id === inserted.id)
+    expect(changed.data.xMax).toBeGreaterThan(inserted.data.xMax)
+    expect(changed.data.yMin).toBeLessThan(inserted.data.yMin)
+    expect(changed.original).toEqual(inserted.original)
+    expect(changed.transform.x + (changed.data.xMax - inserted.data.xMax) * inserted.transform.scaleX).toBeCloseTo(inserted.transform.x)
+    expect(changed.transform.y + (inserted.data.yMin - changed.data.yMin) * inserted.transform.scaleY).toBeCloseTo(inserted.transform.y)
+    await button('撤销').click()
+    expect(await regionShape()).toContainEqual(inserted)
+    await button('重做').click()
+    expect(await regionShape()).toContainEqual(changed)
+    await button('调整选区').click()
+    await expect(outline).toBeVisible()
+    await button('取消选区').click()
+    expect(await regionShape()).toContainEqual(changed)
+
     const reading = async (name) => (await sessionsOf(page)).items.find(item => item.name === name).reading[ids['Viewer.pdf']]
     await expect.poll(async () => (await reading('General'))?.rotation, timeout).toBe(90)
     await expect.poll(async () => (await reading('General'))?.scale, timeout).toBe('page-fit')
@@ -1161,7 +1302,8 @@ async function run() {
     // Alpha's first crop is solid blue. Confirm the editor paints the source, not a placeholder.
     await expect.poll(() => page.locator('.card-surface canvas').evaluateAll(layers => layers.some(canvas => {
       const ratio = canvas.width / canvas.clientWidth
-      const pixel = canvas.getContext('2d')?.getImageData(110 * ratio, 108 * ratio, 1, 1).data
+      const view = document.querySelector('.card-surface').noteEditor.getSnapshot().viewport
+      const pixel = canvas.getContext('2d')?.getImageData((view.x + 110 * view.zoom) * ratio, (view.y + 108 * view.zoom) * ratio, 1, 1).data
       return pixel && pixel[0] < 15 && pixel[1] > 80 && pixel[2] > 150 && pixel[3] === 255
     })), timeout).toBe(true)
     await page.getByRole('button', { name: '新建 Card', exact: true }).click()
@@ -1224,6 +1366,7 @@ async function run() {
     await expect(page.getByText('部分 PDF 引用尚未确认。')).toHaveCount(0)
     console.log('Inactive references work; valid indexes skip reads, and missing or malformed indexes rebuild after errors.')
     await verifyCardUi(browser, origin)
+    await verifyPaperTouch(browser, origin)
     await verifyIosSafeArea(browser, origin)
     await verifyLayout(page, browser, origin)
     await verifyNavigation(page, browser, origin)
