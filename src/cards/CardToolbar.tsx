@@ -1,77 +1,128 @@
-import { useRef } from 'react'
-import {
-  GeoShapeGeoStyle, TldrawUiButtonIcon, TldrawUiMenuActionItem, TldrawUiMenuContextProvider,
-  TldrawUiPopover, TldrawUiPopoverContent, TldrawUiPopoverTrigger, TldrawUiToolbar, TldrawUiToolbarButton,
-  ToggleToolLockedButton, ToolbarItem, tlmenus, unwrapLabel, useEditor, usePassThroughWheelEvents,
-  useReadonly, useTools, useTranslation, useValue,
-} from 'tldraw'
-import CardStyleDock from './CardStyleDock'
-import { useCardPopupAlignment } from './useCardPopupAlignment'
+import { useSyncExternalStore } from 'react'
+import { goodNotesId, perfectFreehand, type EditorSnapshot, type NoteEditor } from '../editor'
+import type { PdfRegion } from '../pdf/pdfRegion'
+import { regionIn } from './pdfReferenceIndex'
+import WorkspaceIcon from '../WorkspaceIcon'
 
-const primaryTools = ['select', 'hand', 'draw', 'eraser', 'text', 'highlight', 'rectangle', 'ellipse', 'arrow']
-// Match the SDK toolbar order for stock items, with additional registered tools at the end.
-const overflowOrder = [
-  'note', 'asset', 'triangle', 'diamond', 'hexagon', 'oval', 'rhombus', 'star', 'cloud',
-  'heart', 'x-box', 'check-box', 'arrow-left', 'arrow-up', 'arrow-down', 'arrow-right', 'line', 'laser', 'frame',
-]
-const overflowId = 'card-more-tools'
+const tools = [
+  ['select', '选择', 'M4 2l12 9-6 1-3 6z'],
+  ['pan', '平移', 'M6 10V5a1.4 1.4 0 0 1 3 0v4-6a1.4 1.4 0 0 1 3 0v6-4a1.4 1.4 0 0 1 3 0v5-2a1.4 1.4 0 0 1 3 0v4q0 6-7 6H9q-2 0-4-3l-3-4q-1-3 2-2l2 2'],
+  ['pen', '画笔', 'M3 17l2-8 7-5 4 4-5 7z M12 4l2-2 4 4-2 2 M3 17l5-5 M9 11h.1'],
+  ['highlighter', '荧光笔', 'M3 15l4-4 3 3-4 3H3z M6 10l8-8 4 4-8 8z M10 18h7'],
+  ['eraser', '橡皮擦', 'M3 12l9-10 6 6-8 9H7z M7 8l6 6 M10 17h7'],
+  ['text', '文字', 'M4 6V3h12v3 M10 3v14 M7 17h6'],
+  ['rectangle', '矩形', 'M3 4h14v12H3z'],
+  ['ellipse', '椭圆', 'M2 10a8 7 0 1 0 16 0 8 7 0 1 0-16 0'],
+] as const
 
-function MoreTools() {
-  const editor = useEditor()
-  const tools = useTools()
-  const msg = useTranslation()
-  const readonly = useReadonly()
-  const { alignOffset, triggerEvents } = useCardPopupAlignment()
-  const activeId = useValue('active Card tool', () => {
-    const toolId = editor.getCurrentToolId()
-    return toolId === 'geo' ? editor.getStyleForNextShape(GeoShapeGeoStyle) : toolId
-  }, [editor])
-  const items = Object.values(tools).filter(({ id, readonlyOk }) =>
-    !primaryTools.includes(id) && (!readonly || readonlyOk))
-  const included = new Set(items.map(({ id }) => id))
-  const ordered = [...overflowOrder.filter((id) => included.has(id)),
-    ...items.filter(({ id }) => !overflowOrder.includes(id)).map(({ id }) => id)]
-  const active = items.find(({ id }) => id === activeId)
-  const activeLabel = active && unwrapLabel(active.label, 'toolbar')
-
+function ZoomControls({ editor }: { editor: NoteEditor }) {
+  const percent = useSyncExternalStore(editor.subscribe, () => Math.round(editor.getSnapshot().viewport.zoom * 100))
   return (
-    <TldrawUiPopover id={overflowId}>
-      <TldrawUiPopoverTrigger>
-        <TldrawUiToolbarButton type="icon" title={activeLabel ? '更多工具 · ' + msg(activeLabel) : '更多工具'}
-          isActive={Boolean(active)} {...triggerEvents}>
-          <TldrawUiButtonIcon icon={active?.icon ?? 'chevron-up'} />
-        </TldrawUiToolbarButton>
-      </TldrawUiPopoverTrigger>
-      <TldrawUiPopoverContent side="top" align="end" alignOffset={alignOffset} collisionPadding={8}>
-        <TldrawUiToolbar orientation="grid" label="更多工具" className="card-more-grid"
-          onClick={() => tlmenus.deleteOpenMenu(overflowId, editor.contextId)}>
-          <TldrawUiMenuContextProvider type="toolbar-overflow" sourceId="toolbar">
-            {ordered.map((id) => <ToolbarItem key={id} tool={id} />)}
-          </TldrawUiMenuContextProvider>
-        </TldrawUiToolbar>
-        {!readonly && <ToggleToolLockedButton activeToolId={activeId} />}
-      </TldrawUiPopoverContent>
-    </TldrawUiPopover>
+    <div className="card-zoom">
+      <button className="tool-button" aria-label="缩小画布" onClick={() => editor.zoomBy(0.8)}><WorkspaceIcon name="minus" /></button>
+      <button className="text-button" title="回到画布原点" onClick={() => editor.setViewport({ x: 0, y: 0, zoom: 1 })}>
+        {percent}%
+      </button>
+      <button className="tool-button" aria-label="放大画布" onClick={() => editor.zoomBy(1.25)}><WorkspaceIcon name="plus" /></button>
+    </div>
   )
 }
 
-export default function CardToolbar() {
-  const ref = useRef<HTMLDivElement>(null)
-  usePassThroughWheelEvents(ref)
+const colors = [
+  ['墨黑', '#242735'], ['紫色', '#655ab0'], ['蓝色', '#3078d4'],
+  ['绿色', '#148775'], ['红色', '#dc505b'], ['黄色', '#ffc83d'],
+] as const
 
-  return (
-    <div className="card-tool-dock" ref={ref}>
-      <CardStyleDock />
-      <TldrawUiToolbar label="Card 工具" className="card-tool-bar" tooltipSide="top">
-        <TldrawUiMenuContextProvider type="toolbar" sourceId="toolbar">
-          {primaryTools.map((tool) => <ToolbarItem key={tool} tool={tool} />)}
-        </TldrawUiMenuContextProvider>
-        <TldrawUiMenuContextProvider type="small-icons" sourceId="toolbar">
-          <TldrawUiMenuActionItem actionId="undo" />
-          <TldrawUiMenuActionItem actionId="redo" />
-        </TldrawUiMenuContextProvider>
-        <MoreTools />
-      </TldrawUiToolbar>
+type Controls = Omit<EditorSnapshot, 'viewport'>
+
+function ToolOptions({ editor, state }: { editor: NoteEditor; state: Controls }) {
+  const { tool, algorithm, nib, color, brushSize, outline, inkOnly } = state
+  const pen = tool === 'pen'
+  const ink = pen || tool === 'highlighter'
+  const shape = tool === 'rectangle' || tool === 'ellipse'
+  const text = tool === 'text'
+  if (tool === 'select') return null
+
+  return <div className="card-tool-bar card-settings" role="group" aria-label="工具选项">
+    {ink && <div className="card-option">
+      <select aria-label="笔迹引擎" value={algorithm} onChange={event => editor.setInkAlgorithm(event.target.value)}>
+        <option value={goodNotesId}>GoodNotes-Ink</option>
+        <option value={perfectFreehand.id}>Perfect Freehand</option>
+      </select>
+      {pen && algorithm === goodNotesId && <select aria-label="笔型" value={nib}
+        onChange={event => editor.setNib(event.target.value as typeof nib)}>
+        <option value="fountain">钢笔</option><option value="ballpoint">圆珠笔</option><option value="brush">秀丽笔</option>
+      </select>}
+    </div>}
+    {shape && <div className="card-option card-segment">
+      <button aria-pressed={!outline} onClick={() => editor.setOutline(false)}>实心</button>
+      <button aria-pressed={outline} onClick={() => editor.setOutline(true)}>描边</button>
+    </div>}
+    {tool === 'eraser' && <div className="card-option card-segment">
+      <button aria-pressed={!inkOnly} onClick={() => editor.setInkOnly(false)}>全部对象</button>
+      <button aria-pressed={inkOnly} onClick={() => editor.setInkOnly(true)}>仅笔迹</button>
+    </div>}
+    {tool === 'pan' && <label className="card-option">
+      <input type="checkbox" checked={state.twoFingerPan} onChange={event => editor.setTwoFingerPan(event.target.checked)} />
+      仅双指平移
+    </label>}
+    {(ink || shape || text) && <div className="card-option card-colors">
+      {colors.map(([name, value]) => <button key={value} title={name} aria-label={name}
+        aria-pressed={color === value} onClick={() => editor.setBrush({ color: value })}>
+        <span style={{ background: value }} />
+      </button>)}
+      <label className="card-custom" title="自定义颜色">
+        {!colors.some(([, value]) => value === color) && <span style={{ background: color }} />}
+        <input aria-label="自定义颜色" type="color" value={color}
+          onChange={event => editor.setBrush({ color: event.target.value })} />
+      </label>
+    </div>}
+    {(ink || text || (shape && outline)) && <label className="card-option card-range">
+      {text ? '字号' : '粗细'}
+      <input aria-label={text ? '字号' : '粗细'} type="range" min={text ? 8 : 1}
+        max={text ? 80 : 20} step={text ? 1 : 0.5} value={brushSize}
+        onChange={event => editor.setBrush({ size: Number(event.target.value) })} />
+      <output>{brushSize}</output>
+    </label>}
+    {ink && algorithm === perfectFreehand.id && <label className="card-option card-range">
+      平滑
+      <input aria-label="平滑" type="range" min="0" max="100" value={Math.round(state.brush.smoothing * 100)}
+        onChange={event => editor.setBrush({ smoothing: Number(event.target.value) / 100 })} />
+      <output>{Math.round(state.brush.smoothing * 100)}</output>
+    </label>}
+  </div>
+}
+
+type ToolbarProps = { editor: NoteEditor; open: (region: PdfRegion) => void; insert: () => void }
+
+export default function CardToolbar({ editor, open, insert }: ToolbarProps) {
+  const state = useSyncExternalStore(editor.subscribe, editor.getControlsSnapshot)
+  const object = state.selection.length === 1 ? editor.committedDocument.objects.find(o => o.id === state.selection[0]) : null
+  const region = object && regionIn(object)
+  return <>
+    <ZoomControls editor={editor} />
+    <div className="card-tool-dock">
+      {!!state.selection.length && <div className="card-tool-bar">
+        {region && <button className="text-button" onClick={() => open(region)}>跳转到 PDF 来源</button>}
+        {object?.type === 'text' && <button className="text-button" onClick={() => editor.editObject(object.id)}>编辑文字</button>}
+        <button className="tool-button" aria-label="删除所选" onClick={() => editor.removeObjects(state.selection)}><WorkspaceIcon name="trash" /></button>
+      </div>}
+      <ToolOptions editor={editor} state={state} />
+      <div className="card-tool-bar card-main-tools" role="toolbar" aria-label="Card 工具">
+        {tools.map(([tool, title, path]) => <button key={tool} title={title} aria-label={title} className="tool-button"
+          aria-pressed={state.tool === tool} onClick={() => editor.setTool(tool)}>
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+            strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={path} /></svg>
+        </button>)}
+        <button className="tool-button" title="插入 PDF 选区" aria-label="插入 PDF 选区" onClick={insert}>
+          <WorkspaceIcon name="insert" />
+        </button>
+        <div className="card-history">
+          <span className="card-divider" />
+          <button className="tool-button" title="撤销" aria-label="撤销" disabled={!state.canUndo} onClick={() => editor.undo()}>↶</button>
+          <button className="tool-button" title="重做" aria-label="重做" disabled={!state.canRedo} onClick={() => editor.redo()}>↷</button>
+        </div>
+      </div>
     </div>
-  )
+  </>
 }

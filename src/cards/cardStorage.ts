@@ -1,4 +1,4 @@
-import { datasetKey, workspaceDataset } from '../dataset'
+import { datasetKey } from '../dataset'
 import { deleteCanvas } from './canvasPersistence'
 import { forgetReferenceIndex } from './pdfReferenceIndex'
 
@@ -14,12 +14,8 @@ export type CardListState = {
   pendingDeletes: string[]
 }
 
-type OldCardList = {
-  ids: string[]
-  activeId: string
-}
-
-export const CARD_LIST_KEY = datasetKey('cards')
+export const CARD_LIST_SUFFIX = 'cards:v2'
+export const CARD_LIST_KEY = datasetKey(CARD_LIST_SUFFIX)
 
 export function makeCard(items: Card[]): Card {
   const id = crypto.randomUUID()
@@ -35,24 +31,8 @@ export function saveCards(cards: CardListState) {
 
 export function loadCards(): CardListState {
   const saved = localStorage.getItem(CARD_LIST_KEY)
-  if (saved) {
-    const cards = JSON.parse(saved) as CardListState | OldCardList
-    if ('items' in cards) return cards
-
-    return {
-      items: cards.ids.map((id, index) => ({
-        id,
-        title: `Card ${index + 1}`,
-        persistenceKey: index === 0 ? 'cardinal-notes' : `cardinal-notes:card:${id}`,
-      })),
-      activeId: cards.activeId,
-      pendingDeletes: [],
-    }
-  }
-
-  // New installs use the original key so single-card installs keep their canvas.
-  const first = makeCard([])
-  const card = workspaceDataset ? first : { ...first, persistenceKey: 'cardinal-notes' }
+  if (saved) return JSON.parse(saved) as CardListState
+  const card = makeCard([])
   return saveCards({ items: [card], activeId: card.id, pendingDeletes: [] })
 }
 

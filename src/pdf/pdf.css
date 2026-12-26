@@ -127,8 +127,8 @@
 .pdf-region-outline {
   position: absolute;
   box-sizing: border-box;
-  border: 2px solid #3182ce;
-  background: #3182ce25;
+  border: 2px solid var(--focus);
+  background: color-mix(in srgb, var(--focus) 14%, transparent);
   pointer-events: none;
 }
 
@@ -141,8 +141,8 @@
 
 .pdf-history-mark {
   z-index: 1;
-  border: 1px solid #3263a483;
-  background: #3263a410;
+  border: 1px solid color-mix(in srgb, var(--focus) 55%, transparent);
+  background: color-mix(in srgb, var(--focus) 6%, transparent);
 }
 
 .pdf-history-open {
@@ -154,10 +154,10 @@
   width: 22px;
   height: 22px;
   padding: 0;
-  border: 1px solid #6381a8;
+  border: 1px solid var(--focus);
   border-radius: 3px;
-  background: #f7fbff;
-  color: #274f82;
+  background: var(--chrome);
+  color: var(--accent);
   line-height: 1;
 }
 
@@ -174,8 +174,8 @@
 }
 
 .pdf-jump-highlight {
-  border: 2px solid #b45a00;
-  background: #ffbb3740;
+  border: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--focus) 20%, transparent);
 }
 
 .pdf-history-choices {
@@ -190,7 +190,7 @@
   max-height: 70%;
   overflow: auto;
   padding: 6px;
-  border: 1px solid #6381a8;
+  border: 1px solid var(--focus);
   border-radius: 4px;
   background: white;
 }

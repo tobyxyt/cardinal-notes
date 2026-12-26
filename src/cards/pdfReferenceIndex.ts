@@ -1,23 +1,23 @@
-import type { TLRecord } from 'tldraw'
+import type { NoteObject } from '../editor'
 import { datasetKey } from '../dataset'
 import type { PdfRegion } from '../pdf/pdfRegion'
-import { readCanvasShapes, waitForCanvasSaves } from './canvasPersistence'
+import { readPdfObjects, waitForCanvasSaves } from './canvasPersistence'
 
 // A cache entry exists only after reading committed records with no editor holding
-// the shared lock. Each editor invalidates it before tldraw can start writing.
+// the shared lock. Each editor invalidates it before the editor can start writing.
 // Participating tabs must run this protocol; the cache doesn't cover external DB writers.
-export const REFERENCE_INDEX_PREFIX = datasetKey('pdf-reference-index:v1:')
+export const REFERENCE_INDEX_PREFIX = datasetKey('pdf-reference-index:v2:')
 const indexKey = (key: string) => REFERENCE_INDEX_PREFIX + key
 const writerLock = (key: string) => datasetKey('pdf-reference-writer:' + key)
 export const REFERENCE_CHANGE = datasetKey('pdf-region-changes')
 
-export function regionIn(record: TLRecord): PdfRegion | undefined {
-  if (record.typeName !== 'shape' || record.type !== 'pdf-region') return
-  const { pdfId, pageNumber, rotation, xMin, yMin, xMax, yMax } = record.props
+export function regionIn(record: NoteObject): PdfRegion | undefined {
+  if (record.type !== 'pdf-region') return
+  const { pdfId, pageNumber, rotation, xMin, yMin, xMax, yMax } = record.data as PdfRegion
   return { pdfId, pageNumber, rotation, xMin, yMin, xMax, yMax }
 }
 
-function validRegion(value: unknown): value is PdfRegion {
+export function validRegion(value: unknown): value is PdfRegion {
   if (!value || typeof value !== 'object') return false
   const { pdfId, pageNumber, rotation, xMin, yMin, xMax, yMax } = value as PdfRegion
   return typeof pdfId === 'string' && pdfId.length > 0 && Number.isInteger(pageNumber) &&
@@ -44,7 +44,7 @@ export function readReferences(key: string, signal: AbortSignal) {
     const cached = lock && readIndex(key)
     if (cached) return { regions: cached, editing: false }
 
-    const regions = (await readCanvasShapes(key)).flatMap((record) => regionIn(record) ?? [])
+    const regions = (await readPdfObjects(key)).flatMap((record) => regionIn(record) ?? [])
     if (signal.aborted) return null
     if (lock) {
       try {
@@ -59,7 +59,7 @@ export function readReferences(key: string, signal: AbortSignal) {
 
 export function readSettledReferences(key: string) {
   return navigator.locks.request(writerLock(key), { signal: AbortSignal.timeout(5000) }, async () => {
-    return (await readCanvasShapes(key)).flatMap((record) => regionIn(record) ?? [])
+    return (await readPdfObjects(key)).flatMap((record) => regionIn(record) ?? [])
   }).catch((cause) => {
     if (cause instanceof DOMException && cause.name === 'TimeoutError') {
       throw new Error('Card 画布仍在保存，请稍后重试。')
@@ -79,14 +79,12 @@ export function allowReferenceWrites(key: string, ready: () => void, failed: () 
     return new Promise<void>((resolve) => {
       stop = () => {
         // Keep the index dirty until the unmounted editor's delayed writes have finished.
-        void waitForCanvasSaves().then(() => {
+        void waitForCanvasSaves(key).catch((error) => {
+          console.error('Could not save Card', error)
+        }).finally(() => {
           resolve()
           channel.postMessage({ persistenceKey: key })
           window.dispatchEvent(new CustomEvent(REFERENCE_CHANGE, { detail: key }))
-          channel.close()
-        }).catch((error) => {
-          // Fail closed: other tabs may still read committed records without caching them.
-          console.error('Could not confirm Card shutdown for PDF references', error)
           channel.close()
         })
       }

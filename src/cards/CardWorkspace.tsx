@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
-import { getSnapshot, type Editor } from 'tldraw'
+import type { NoteEditor } from '../editor'
 import type { LiveCanvas } from './canvasPersistence'
 import type { PdfRegion, PdfRegionReference } from '../pdf/pdfRegion'
 import { flushSync } from 'react-dom'
@@ -35,18 +35,17 @@ export default function CardWorkspace({
   const activeCard = cards.items.find((card) => card.id === tabs.activeId)
   const byId = new Map(cards.items.map((card) => [card.id, card]))
   const openCards = tabs.ids.flatMap((id) => byId.get(id) ?? [])
-  const mounted = useRef<{ cardId: string; editor: Editor } | null>(null)
+  const mounted = useRef<{ cardId: string; editor: NoteEditor; checkpoint: () => void } | null>(null)
   const pendingRegions = useRef(new Map<string, PdfRegion[]>())
   const { watchReferences, hasUnknownReferences } = useCardPdfReferences(cards.items, onReferencesChange)
 
   useEffect(() => onCardsChange(cards.items), [cards.items, onCardsChange])
   useEffect(() => onReferenceStatusChange(hasUnknownReferences), [hasUnknownReferences, onReferenceStatusChange])
 
-  function onEditorMount(cardId: string, editor: Editor) {
-    const current = { cardId, editor }
+  function onEditorMount(cardId: string, editor: NoteEditor, checkpoint: () => void) {
+    const current = { cardId, editor, checkpoint }
     mounted.current = current
-    const unwatch = watchReferences(cardId, editor.store)
-    // tldraw ignores history within onMount itself. Insert after mounting so the action is undoable.
+    const unwatch = watchReferences(cardId, editor)
     queueMicrotask(() => {
       if (mounted.current !== current) return
       const regions = pendingRegions.current.get(cardId)
@@ -66,8 +65,8 @@ export default function CardWorkspace({
       if (!activeCard) return tabs.activeId ? undefined : null
       const current = mounted.current
       if (current?.cardId !== activeCard.id) return undefined
-      current.editor.complete()
-      return { persistenceKey: activeCard.persistenceKey, document: getSnapshot(current.editor.store).document }
+      current.checkpoint()
+      return { persistenceKey: activeCard.persistenceKey, document: current.editor.committedDocument, viewport: current.editor.getSnapshot().viewport }
     },
     placePdfRegion(region, cardId) {
       if (!cardId) {
@@ -155,14 +154,13 @@ export default function CardWorkspace({
         available={cards.items}
         activeId={tabs.activeId}
         onCreate={() => createCard()}
-        onStartPdfRegion={() => { if (activeCard) onStartPdfRegion(activeCard.id) }}
         onSelect={onOpenCard}
         onRename={renameCard}
         onClose={onCloseCard}
       />
       {activeCard ? (
         <CardEditor key={activeCard.persistenceKey} card={activeCard} onEditorMount={onEditorMount}
-          onOpenPdfSource={onOpenPdfSource} />
+          onStartPdfRegion={() => onStartPdfRegion(activeCard.id)} onOpenPdfSource={onOpenPdfSource} />
       ) : <div className="pdf-empty"><strong>打开或新建 Card</strong></div>}
     </div>
   )

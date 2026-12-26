@@ -1,187 +1,79 @@
-import { Capacitor } from '@capacitor/core'
-import { createContext, useContext, useEffect, useId, useRef, useState } from 'react'
-import {
-  ArrangeMenuSubmenu, ClipboardMenuGroup, ConversionsMenuGroup, DefaultContextMenu, DefaultErrorFallback, EditMenuSubmenu,
-  ReorderMenuSubmenu, SelectAllMenuItem, Tldraw, TldrawUiMenuGroup, TldrawUiMenuItem,
-  useEditor, useValue, type Editor, type TLErrorFallbackProps, type TLComponents, type TLUiContextMenuProps, type TLUiOverrides,
-} from 'tldraw'
-import 'tldraw/tldraw.css'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { createEditor, goodNotesId, type NoteEditor } from '../editor'
 import type { PdfRegion } from '../pdf/pdfRegion'
 import type { Card } from './cardStorage'
-import CardToolbar from './CardToolbar'
-import { watchCardToolPresets, withCardToolDragPreset } from './cardToolPresets'
-import './CardEditor.css'
+import { openCanvas } from './canvasPersistence'
 import { allowReferenceWrites } from './pdfReferenceIndex'
-import { PdfRegionShapeUtil } from './PdfRegionShape'
+import { pdfRegionDefinition } from './PdfRegionShape'
+import CardToolbar from './CardToolbar'
+import './CardEditor.css'
 
-const licenseKey = import.meta.env.VITE_TLDRAW_LICENSE_KEY?.trim() || undefined
-const diagnoseCard = Capacitor.getPlatform() === 'ios' || new URLSearchParams(location.search).get('cardDiagnostics') === '1'
-
-const shapeUtils = [PdfRegionShapeUtil]
-const OpenPdfSource = createContext<(region: PdfRegion) => void>(() => undefined)
-
-function CardContextMenu(props: TLUiContextMenuProps) {
-  const editor = useEditor()
-  const openSource = useContext(OpenPdfSource)
-  const shape = useValue('PDF source under context menu', () => {
-    const hit = editor.getShapeAtPoint(editor.inputs.getCurrentPagePoint(), { hitInside: true, hitLocked: true })
-    if (hit?.type === 'pdf-region') return hit
-    const selected = editor.getOnlySelectedShape()
-    return !hit && selected?.type === 'pdf-region' ? selected : undefined
-  }, [editor])
-
-  return (
-    <DefaultContextMenu {...props}>
-      {shape && (
-        <TldrawUiMenuGroup id="pdf-source">
-          <TldrawUiMenuItem
-            id="open-pdf-source"
-            label="跳转到 PDF 来源"
-            icon="external-link"
-            readonlyOk
-            onSelect={() => openSource(shape.props)}
-          />
-        </TldrawUiMenuGroup>
-      )}
-      <TldrawUiMenuGroup id="modify">
-        <EditMenuSubmenu />
-        <ArrangeMenuSubmenu />
-        <ReorderMenuSubmenu />
-      </TldrawUiMenuGroup>
-      <ClipboardMenuGroup />
-      <ConversionsMenuGroup />
-      <TldrawUiMenuGroup id="select-all">
-        <SelectAllMenuItem />
-      </TldrawUiMenuGroup>
-    </DefaultContextMenu>
-  )
-}
-
-function CardErrorFallback(props: TLErrorFallbackProps) {
-  useEffect(() => { console.error('[CardEditor] tldraw error boundary', props.error) }, [props.error])
-  return <DefaultErrorFallback {...props} />
-}
-
-const components: TLComponents = {
-  ErrorFallback: CardErrorFallback,
-  ContextMenu: CardContextMenu,
-  PageMenu: null,
-  QuickActions: null,
-  StylePanel: null,
-  Toolbar: CardToolbar,
-}
-
-const overrides: TLUiOverrides = {
-  tools(editor, tools) {
-    return Object.fromEntries(Object.entries(tools).map(([id, tool]) => [id, withCardToolDragPreset(editor, tool)]))
-  },
-  actions(editor, actions) {
-    delete actions['change-page-prev']
-    delete actions['change-page-next']
-    delete actions['move-to-new-page']
-
-    const adjustStyles = actions['adjust-shape-styles']
-    actions['adjust-shape-styles'] = {
-      ...adjustStyles,
-      onSelect(source) {
-        const shape = editor.getOnlySelectedShape()
-        const firstControl = editor.getContainer().querySelector<HTMLElement>('.card-style-dock :is(button, input[type=range])')
-        if (shape?.type === 'image' || shape?.type === 'video' || !firstControl) {
-          return adjustStyles.onSelect(source)
-        }
-        firstControl.focus()
-      },
-    }
-    return actions
-  },
-}
-
-export default function CardEditor({
-  card, onEditorMount, onOpenPdfSource,
-}: {
+type Props = {
   card: Card
-  onEditorMount: (cardId: string, editor: Editor) => () => void
+  onEditorMount: (id: string, editor: NoteEditor, checkpoint: () => void) => () => void
+  onStartPdfRegion: () => void
   onOpenPdfSource: (region: PdfRegion) => void
-}) {
-  const { persistenceKey } = card
-  const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
-  const host = useRef<HTMLElement>(null)
-  const attempt = useId()
+}
 
-  useEffect(() => {
-    if (!diagnoseCard) return
-    console.info('[CardEditor] mounted', { attempt, origin: location.protocol + '//' + location.host, licenseConfigured: !!licenseKey })
-    const controller = new AbortController()
-    const { signal } = controller
-    window.addEventListener('error', (event) => {
-      console.error('[CardEditor] window error', event.error ?? event.message)
-    }, { signal })
-    window.addEventListener('unhandledrejection', (event) => {
-      console.error('[CardEditor] unhandled rejection', event.reason)
-    }, { signal })
+export default function CardEditor(props: Props) {
+  const { id, persistenceKey } = props.card
+  const host = useRef<HTMLDivElement>(null)
+  const callbacks = useRef(props)
+  useLayoutEffect(() => { callbacks.current = props })
+  const [editor, setEditor] = useState<NoteEditor>()
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const retry = useRef<() => void>(() => {})
+
+  useLayoutEffect(() => {
+    const element = host.current!
+    let disposed = false
+    let current: NoteEditor | undefined
+    let stop: (() => void) | undefined
+    let close: (() => void) | undefined
+    retry.current = () => setAttempt(n => n + 1)
+    setError('')
+    function failed() {
+      if (!disposed) setError('无法打开画布，已保留原始记录。')
+    }
+    async function mount() {
+      try {
+        const session = await openCanvas(persistenceKey)
+        if (disposed) return
+        current = createEditor(element, {
+          document: session.data.document, infinite: true,
+          selectionColor: getComputedStyle(element).getPropertyValue('--focus').trim(),
+        })
+        current.registerObject(pdfRegionDefinition(region => callbacks.current.onOpenPdfSource(region)))
+        current.setViewport(session.data.viewport)
+        current.setInkAlgorithm(goodNotesId)
+        const writer = session.watch(current, setError)
+        close = writer.close
+        retry.current = writer.checkpoint
+        stop = callbacks.current.onEditorMount(id, current, writer.checkpoint)
+        if (import.meta.env.MODE === 'test') Object.assign(element, { noteEditor: current })
+        setEditor(current)
+      } catch (cause) {
+        console.error('Could not open Card', cause)
+        failed()
+      }
+    }
+    const release = allowReferenceWrites(persistenceKey, () => void mount(), failed)
     return () => {
-      controller.abort()
-      console.info('[CardEditor] unmounted', { attempt })
+      disposed = true
+      close?.()
+      stop?.()
+      current?.destroy()
+      release()
     }
-  }, [attempt])
+  }, [id, persistenceKey, attempt])
 
-  useEffect(() => {
-    const failed = () => setState('failed')
-    try {
-      return allowReferenceWrites(persistenceKey, () => {
-        if (diagnoseCard) console.info('[CardEditor] opening tldraw local store', { attempt })
-        setState('ready')
-      }, failed)
-    } catch (error) {
-      console.error('[CardEditor] reference writer initialization failed', error)
-      failed()
-    }
-  }, [attempt, persistenceKey])
-
-  // One layout sample after the SDK's five-second validation window. Diagnostics only.
-  useEffect(() => {
-    if (!diagnoseCard || state !== 'ready') return
-    const timer = window.setTimeout(() => {
-      const element = host.current
-      if (!element) return
-      const { width, height } = element.getBoundingClientRect()
-      console.info('[CardEditor] layout after initialization', {
-        attempt, width, height, visibility: getComputedStyle(element).visibility,
-        mode: element.closest<HTMLElement>('.split-workspace')?.dataset.mode,
-        pageHidden: !!element.closest('.editor-page[data-obscured]'),
-        canvas: !!element.querySelector('.tl-canvas'),
-        toolbar: !!element.querySelector('.card-tool-dock'),
-        // The pinned SDK renders this marker when its license gate takes over.
-        licenseGate: !!element.querySelector('[data-testid="tl-license-expired"]'),
-      })
-    }, 6000)
-    return () => window.clearTimeout(timer)
-  }, [attempt, state])
-  if (state === 'failed') return <p role="alert">本地画布无法打开，请刷新后重试。</p>
-  if (state === 'loading') return <p role="status">正在打开画布…</p>
-
-  return (
-    <main className="card-editor" ref={host}>
-      <OpenPdfSource.Provider value={onOpenPdfSource}>
-        <Tldraw
-          persistenceKey={card.persistenceKey}
-          licenseKey={licenseKey}
-          components={components}
-          overrides={overrides}
-          shapeUtils={shapeUtils}
-          onMount={(editor) => {
-            const started = performance.now()
-            if (diagnoseCard) console.info('[CardEditor] tldraw mounted; local store loaded', { attempt })
-            const stopPresets = watchCardToolPresets(editor)
-            const unmount = onEditorMount(card.id, editor)
-            return () => {
-              if (diagnoseCard) console.info('[CardEditor] tldraw disposed', { attempt, elapsedMs: Math.round(performance.now() - started) })
-              stopPresets()
-              unmount()
-            }
-          }}
-        />
-      </OpenPdfSource.Provider>
-    </main>
-  )
+  return <div className="card-editor">
+    <div className="card-surface" ref={host} aria-label="Card 画布" data-key={persistenceKey}
+      data-ready={!!editor} />
+    {editor && <CardToolbar editor={editor} insert={props.onStartPdfRegion} open={props.onOpenPdfSource} />}
+    {error && <div role="alert" className="card-save-error">{error}
+      <button className="text-button" onClick={() => retry.current()}>重试</button>
+    </div>}
+  </div>
 }

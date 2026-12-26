@@ -1,185 +1,236 @@
-import * as tldraw from 'tldraw'
-import type { TLRecord, TLSessionStateSnapshot, TLStoreSnapshot } from 'tldraw'
+import type { NoteDocument, NoteEditor, NoteObject, Viewport } from '../editor'
+import { emptyDocument, parseDocument } from '../editor/document'
 
-// Compatibility boundary for tldraw 5.6.2's persistenceKey implementation.
-// Recheck database layout, record keys and shutdown semantics before upgrading.
-const DOCUMENT_PREFIX = 'TLDRAW_DOCUMENT_v2'
-const LEGACY_ASSET_PREFIX = 'TLDRAW_ASSET_STORE_v1'
-const DB_INDEX_KEY = 'TLDRAW_DB_NAME_INDEX_v2'
-const STORES = ['records', 'schema', 'session_state', 'assets']
-const DB_VERSION = 4
+export type CanvasData = { document: NoteDocument; viewport: Viewport }
+export type LiveCanvas = CanvasData & { persistenceKey: string }
+type Header = Pick<NoteDocument, 'version' | 'paper'> & { order: string[]; token: string }
+type Loaded = { data: CanvasData; token?: string }
 
-type CanvasConnection = { pending: () => Promise<void> }
+const stores = ['documents', 'objects', 'views']
+const initialView = { x: 0, y: 0, zoom: 1 }
+// Compound keys allow references to be read without loading any ink samples.
+const range = (...prefix: string[]) => IDBKeyRange.bound(prefix, [...prefix, []])
+let connection: Promise<IDBDatabase> | undefined
 
-function canvasConnections(): Set<CanvasConnection> {
-  // The runtime export is internal and intentionally absent from the public types.
-  const connections: unknown = Reflect.get(tldraw, 'LocalIndexedDb')?.connectedInstances
-  if (!(connections instanceof Set) || [...connections].some((db) => typeof db?.pending !== 'function')) {
-    throw new Error('当前 tldraw 版本无法确认画布保存状态。')
-  }
-  return connections
-}
-
-function canvasDatabaseName(persistenceKey: string) {
-  return DOCUMENT_PREFIX + persistenceKey
-}
-
-export type CanvasData = {
-  records: TLRecord[]
-  schema: TLStoreSnapshot['schema'] | null
-  sessions: { id: string; snapshot: TLSessionStateSnapshot; updatedAt: number }[]
-  assets: Map<string, Blob>
-}
-
-export type LiveCanvas = { persistenceKey: string; document: TLStoreSnapshot }
-
-function openCanvas(persistenceKey: string, create: boolean, shapesOnly = false) {
-  return new Promise<IDBDatabase | null>((resolve, reject) => {
-    const name = canvasDatabaseName(persistenceKey)
-    const request = create ? indexedDB.open(name, DB_VERSION) : indexedDB.open(name)
-    let missing = false
+function database() {
+  return connection ??= new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open('cardinal-notes:canvas', 1)
     request.onupgradeneeded = () => {
-      if (!create) {
-        missing = true
-        request.transaction?.abort()
-      } else {
-        for (const name of STORES) request.result.createObjectStore(name)
-      }
+      for (const store of stores) request.result.createObjectStore(store)
     }
-    request.onerror = () => missing ? resolve(null) : reject(request.error)
+    request.onerror = () => { connection = undefined; reject(request.error) }
     request.onsuccess = () => {
       const db = request.result
-      const layoutMatches = shapesOnly
-        ? db.version <= DB_VERSION && db.objectStoreNames.contains('records')
-        : db.version === DB_VERSION && STORES.every((name) => db.objectStoreNames.contains(name))
-      if (!layoutMatches) {
-        db.close()
-        reject(new Error('画布存储版本与当前应用不兼容。'))
-      } else resolve(db)
+      db.onversionchange = () => { db.close(); connection = undefined }
+      db.onclose = () => { connection = undefined }
+      resolve(db)
     }
   })
 }
 
-async function readRecords(persistenceKey: string, shapesOnly = false): Promise<TLRecord[]> {
-  const db = await openCanvas(persistenceKey, false, shapesOnly)
-  if (!db) return []
-  try {
-    return await new Promise((resolve, reject) => {
-      const transaction = db.transaction('records', 'readonly')
-      const range = shapesOnly ? IDBKeyRange.bound('shape:', 'shape;', false, true) : undefined
-      const request = transaction.objectStore('records').getAll(range)
-      transaction.oncomplete = () => resolve(request.result)
-      transaction.onabort = () => reject(transaction.error ?? new Error('无法读取画布记录。'))
-    })
-  } finally {
-    db.close()
+function transaction<T>(db: IDBDatabase, mode: IDBTransactionMode, run: (
+  tx: IDBTransaction, done: (value: T) => void, fail: (cause: unknown) => void
+) => void) {
+  return new Promise<T>((resolve, reject) => {
+    const tx = db.transaction(stores, mode)
+    let result: T
+    let failure: unknown
+    tx.oncomplete = () => resolve(result)
+    tx.onabort = () => reject(failure ?? tx.error ?? new Error('画布事务已中止。'))
+    function fail(cause: unknown) {
+      failure = cause
+      tx.abort()
+    }
+    try { run(tx, value => { result = value }, fail) } catch (error) { fail(error) }
+  })
+}
+
+export function parseCanvas(value: unknown): CanvasData {
+  const canvas = value as CanvasData
+  const view = canvas?.viewport
+  if (!view || ![view.x, view.y, view.zoom].every(Number.isFinite) || view.zoom < 0.1 || view.zoom > 8) {
+    throw new Error('画布视图无效。')
   }
+  return { document: parseDocument(canvas.document), viewport: { x: view.x, y: view.y, zoom: view.zoom } }
 }
 
-export function readCanvasShapes(persistenceKey: string) {
-  return readRecords(persistenceKey, true)
+async function load(key: string): Promise<Loaded> {
+  const db = await database()
+  const { header, objects, viewport } = await transaction<{
+    header?: Header; objects: NoteObject[]; viewport?: Viewport
+  }>(db, 'readonly', (tx, done) => {
+    const header = tx.objectStore('documents').get(key)
+    const objects = tx.objectStore('objects').getAll(range(key))
+    const view = tx.objectStore('views').get(key)
+    view.onsuccess = () => done({ header: header.result, objects: objects.result, viewport: view.result })
+  })
+  if (!header && !objects.length && !viewport) return { data: { document: emptyDocument(), viewport: initialView } }
+  if (!header || !header.token || header.order.length !== objects.length) throw new Error('画布记录不完整。')
+  const byId = new Map(objects.map(object => [object.id, object]))
+  const document = { version: header.version, paper: header.paper, objects: header.order.map(id => byId.get(id)) }
+  return { data: parseCanvas({ document, viewport }), token: header.token }
 }
 
-export async function readCanvas(persistenceKey: string): Promise<CanvasData | null> {
-  const db = await openCanvas(persistenceKey, false)
-  if (!db) return null
+// The header, object delta and view commit together. A stale tab must never overwrite
+// a more recent document or silently recreate a deleted Card.
+function save(db: IDBDatabase, key: string, previous: Loaded, data: CanvasData) {
+  const changed = !previous.token || previous.data.document !== data.document
+  const token = changed ? crypto.randomUUID() : previous.token
+  return transaction<Loaded>(db, 'readwrite', (tx, done, fail) => {
+    const headers = tx.objectStore('documents')
+    const request = headers.get(key)
+    request.onsuccess = () => {
+      try {
+        if (request.result?.token !== previous.token) {
+          throw new Error('另一标签页已更改此 Card，本页修改未保存。')
+        }
+        if (changed) {
+          const records = tx.objectStore('objects')
+          const old = new Map(previous.data.document.objects.map(object => [object.id, object]))
+          const { version, paper, objects } = data.document
+          const order = objects.map(object => {
+            const before = old.get(object.id)
+            if (before && before.type !== object.type) records.delete([key, before.type, before.id])
+            if (before !== object) records.put(object, [key, object.type, object.id])
+            old.delete(object.id)
+            return object.id
+          })
+          for (const { type, id } of old.values()) records.delete([key, type, id])
+          headers.put({ version, paper, order, token }, key)
+        }
+        tx.objectStore('views').put(data.viewport, key)
+        done({ token, data })
+      } catch (error) { fail(error) }
+    }
+  })
+}
 
-  try {
-    return await new Promise<CanvasData>((resolve, reject) => {
-      const transaction = db.transaction(STORES, 'readonly')
-      const records = transaction.objectStore('records').getAll()
-      const schema = transaction.objectStore('schema').get('schema')
-      const sessions = transaction.objectStore('session_state').getAll()
-      const assets = transaction.objectStore('assets')
-      const keys = assets.getAllKeys()
-      const blobs = assets.getAll()
-      transaction.oncomplete = () => resolve({
-        records: records.result,
-        schema: schema.result ?? null,
-        sessions: sessions.result,
-        assets: new Map(keys.result.map((key, index) => [String(key), blobs.result[index]])),
-      })
-      transaction.onabort = () => reject(transaction.error ?? new Error('无法读取画布。'))
+export async function writeCanvas(key: string, data: CanvasData) {
+  await save(await database(), key, { data: { document: emptyDocument(), viewport: initialView } }, data)
+}
+
+const pending = new Map<string, Promise<void>>()
+const failed = new Map<string, { saved: Loaded; draft: CanvasData; error: Error }>()
+
+export async function waitForCanvasSaves(key?: string) {
+  if (key) await pending.get(key)
+  else await Promise.all(pending.values())
+  const failure = key ? failed.get(key) : failed.values().next().value
+  if (failure) throw failure.error
+}
+
+export async function readCanvas(key: string) {
+  await waitForCanvasSaves(key)
+  const { data, token } = await load(key)
+  return token ? data : null
+}
+
+export async function readPdfObjects(key: string) {
+  await waitForCanvasSaves(key)
+  return transaction<NoteObject[]>(await database(), 'readonly', (tx, done) => {
+    const request = tx.objectStore('objects').getAll(range(key, 'pdf-region'))
+    request.onsuccess = () => done(request.result)
+  })
+}
+
+export function matchesLiveCanvas(data: CanvasData | null, live: LiveCanvas) {
+  const { document, viewport } = data ?? { document: emptyDocument(), viewport: initialView }
+  // Creators and the document parser may insert keys in different orders.
+  return viewport.x === live.viewport.x && viewport.y === live.viewport.y && viewport.zoom === live.viewport.zoom &&
+    document.version === live.document.version && document.paper.width === live.document.paper.width &&
+    document.paper.height === live.document.paper.height && document.objects.length === live.document.objects.length &&
+    document.objects.every((object, index) => {
+      const expected = live.document.objects[index]
+      return object.id === expected.id && object.type === expected.type &&
+        JSON.stringify(object.transform) === JSON.stringify(expected.transform) &&
+        JSON.stringify(object.data) === JSON.stringify(expected.data)
     })
-  } finally {
-    db.close()
-  }
-}
-
-export function matchesLiveCanvas(data: Pick<CanvasData, 'records'> | null, live: LiveCanvas) {
-  const stored = Object.fromEntries((data?.records ?? []).map((record) => [record.id, record]))
-  return tldraw.isEqual(stored, live.document.store)
 }
 
 export async function verifySavedCanvas(live: LiveCanvas) {
-  const deadline = Date.now() + 5000
-  do {
-    if (matchesLiveCanvas({ records: await readRecords(live.persistenceKey) }, live)) return
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  } while (Date.now() < deadline)
-  throw new Error('当前画布的最新修改尚未写入磁盘，请稍后重试。')
+  if (!matchesLiveCanvas(await readCanvas(live.persistenceKey), live)) throw new Error('当前画布仍有未保存的修改。')
 }
 
-export async function writeCanvas(persistenceKey: string, data: CanvasData) {
-  const db = (await openCanvas(persistenceKey, true))!
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction(STORES, 'readwrite')
-      transaction.oncomplete = () => resolve()
-      transaction.onabort = () => reject(transaction.error ?? new Error('画布恢复写入已中断。'))
-      const records = transaction.objectStore('records')
-      for (const record of data.records) records.add(record, record.id)
-      if (data.schema) transaction.objectStore('schema').add(data.schema, 'schema')
-      const sessions = transaction.objectStore('session_state')
-      for (const session of data.sessions) sessions.add(session, session.id)
-      const assets = transaction.objectStore('assets')
-      for (const [id, blob] of data.assets) assets.add(blob, id)
+export async function openCanvas(key: string) {
+  await pending.get(key)
+  const db = await database()
+  const recovery = failed.get(key)
+  let saved = recovery?.saved ?? await load(key)
+  const data = recovery?.draft ?? saved.data
+
+  function watch(editor: NoteEditor, report: (error: string) => void) {
+    // The editor validates and clones input once. Use its own identity as the delta baseline.
+    if (!recovery) saved.data = { document: editor.committedDocument, viewport: data.viewport }
+    let draft = { document: editor.committedDocument, viewport: data.viewport }
+    let timer: number | undefined
+    let closed = false
+    let running = false
+    async function drain() {
+      while (true) {
+        const next = draft
+        try {
+          saved = await save(db, key, saved, next)
+          failed.delete(key)
+          if (!closed) report('')
+        } catch (cause) {
+          const error = cause instanceof Error && cause.name === 'Error' ? cause : new Error('画布保存失败，请检查存储空间。', { cause })
+          failed.set(key, { saved, draft, error })
+          if (!closed) report(error.message)
+          break
+        }
+        if (draft === next) break
+      }
+      running = false
+      pending.delete(key)
+    }
+    function flush() {
+      window.clearTimeout(timer)
+      timer = undefined
+      if (running) return
+      const { viewport } = saved.data
+      const view = draft.viewport
+      if (saved.data.document === draft.document && view.x === viewport.x && view.y === viewport.y && view.zoom === viewport.zoom) return
+      running = true
+      pending.set(key, drain())
+    }
+    const unsubscribe = editor.subscribe(() => {
+      const document = editor.committedDocument
+      const { viewport } = editor.getSnapshot()
+      const before = draft
+      if (before.document === document && before.viewport.x === viewport.x && before.viewport.y === viewport.y &&
+          before.viewport.zoom === viewport.zoom) return
+      draft = { document, viewport }
+      if (before.document !== document) flush()
+      else timer ??= window.setTimeout(flush, 150)
     })
-  } finally {
-    db.close()
+    function checkpoint() {
+      editor.complete()
+      flush()
+    }
+    function visibility() { if (document.hidden) checkpoint() }
+    document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('pagehide', checkpoint)
+    if (recovery) flush()
+    return {
+      checkpoint,
+      close() {
+        closed = true
+        checkpoint()
+        unsubscribe()
+        document.removeEventListener('visibilitychange', visibility)
+        window.removeEventListener('pagehide', checkpoint)
+      },
+    }
   }
+  return { data, watch }
 }
 
-export function removeStagedCanvas(persistenceKey: string) {
-  return new Promise<void>((resolve) => {
-    const request = indexedDB.deleteDatabase(canvasDatabaseName(persistenceKey))
-    request.onsuccess = request.onerror = request.onblocked = () => resolve()
+export async function deleteCanvas(key: string) {
+  await pending.get(key)
+  await transaction<void>(await database(), 'readwrite', tx => {
+    tx.objectStore('objects').delete(range(key))
+    tx.objectStore('documents').delete(key)
+    tx.objectStore('views').delete(key)
   })
-}
-
-function deleteDatabase(name: string) {
-  return new Promise<void>((resolve, reject) => {
-    const request = indexedDB.deleteDatabase(name)
-    request.onsuccess = () => resolve()
-    request.onerror = () => reject(request.error)
-  })
-}
-
-export async function waitForCanvasSaves() {
-  // Ignore connections opened by a subsequent editor after the caller's teardown.
-  return waitForConnectionsToClose([...canvasConnections()])
-}
-
-async function waitForConnectionsToClose(closing: CanvasConnection[]) {
-  // A tldraw connection leaves this set only after its shutdown writes have completed.
-  const deadline = Date.now() + 10_000
-  while (closing.some((db) => canvasConnections().has(db))) {
-    if (Date.now() >= deadline) throw new Error('画布保存尚未完成，请稍后重试。')
-    await new Promise((resolve) => setTimeout(resolve, 20))
-  }
-}
-
-export async function deleteCanvas(persistenceKey: string) {
-  // An unmounted editor can still be opening its DB. Wait for those opens
-  // before deleting. IndexedDB waits for connections and transactions to close.
-  const connections = canvasConnections()
-  await Promise.all(Array.from(connections, (db) => db.pending()))
-  const documentName = canvasDatabaseName(persistenceKey)
-  await Promise.all([
-    deleteDatabase(documentName),
-    deleteDatabase(LEGACY_ASSET_PREFIX + persistenceKey),
-  ])
-
-  const names: string[] = JSON.parse(localStorage.getItem(DB_INDEX_KEY) ?? '[]')
-  localStorage.setItem(DB_INDEX_KEY, JSON.stringify(names.filter((name) => name !== documentName)))
+  failed.delete(key)
 }

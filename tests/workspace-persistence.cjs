@@ -2,17 +2,13 @@ const fs = require('node:fs')
 const path = require('node:path')
 const http = require('node:http')
 const os = require('node:os')
-const { execFileSync } = require('node:child_process')
 const { chromium, expect } = require('@playwright/test')
 
 const target = path.resolve(__dirname, '..')
 const tempRoot = fs.realpathSync(os.tmpdir())
 const scratch = fs.mkdtempSync(path.join(tempRoot, 'cardinal-reference-fixtures-'))
-const verifyLegacy = process.argv.includes('--legacy')
-const oldDist = path.join(scratch, 'old', 'dist')
 const newDist = path.join(target, 'dist')
-const version = '0fc8bf9'
-const cachePrefix = 'cardinal-notes:pdf-reference-index:v1:'
+const cachePrefix = 'cardinal-notes:pdf-reference-index:v2:'
 const marker = (page) => page.locator('.pdf-history-mark')
 const timeout = { timeout: 12_000 }
 const pdfButton = (page, name) => page.locator('.pdf-file-list').getByRole('button', { name: name + '.pdf', exact: true })
@@ -32,17 +28,6 @@ async function selectPdf(page, name) {
 }
 const cardButton = (page, number) => page.getByRole('group', { name: 'Card 列表' })
   .getByRole('button', { name: 'Card ' + number, exact: true })
-
-function buildOld() {
-  const archive = path.join(scratch, 'baseline.zip')
-  const old = path.join(scratch, 'old')
-  fs.mkdirSync(old)
-  execFileSync('git', ['archive', '--format=zip', '--output', archive, version], { cwd: target })
-  execFileSync('tar', ['-xf', archive, '-C', old])
-  fs.symlinkSync(path.join(target, 'node_modules'), path.join(old, 'node_modules'), 'junction')
-  fs.symlinkSync(path.join(target, 'public'), path.join(old, 'public'), 'junction')
-  execFileSync(process.execPath, [path.join(target, 'node_modules', 'vite', 'bin', 'vite.js'), 'build'], { cwd: old })
-}
 
 function makePdf(label, pageCount = 1, withOutline = false) {
   const children = [3, ...Array.from({ length: pageCount - 1 }, (_, index) => index + 6)]
@@ -72,19 +57,18 @@ function makePdf(label, pageCount = 1, withOutline = false) {
   return Buffer.from(pdf + 'trailer\n<< /Size ' + (parts.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n')
 }
 
-// The pinned SDK exposes its local client for diagnostics. Test fixtures use its live Store;
-// application code must not depend on this diagnostic handle.
 async function waitEditor(page, key) {
-  await page.waitForFunction(expected => window.tlsync?.didLoad &&
-    (!expected || window.tlsync.persistenceKey === expected) &&
-    window.tlsync.store.allRecords().some(r => r.typeName === 'page'), key ?? null)
+  await page.waitForFunction(expected => {
+    const host = document.querySelector('.card-surface')
+    return host?.noteEditor && (!expected || host.dataset.key === expected)
+  }, key ?? null)
 }
 
 async function cardState(page) {
   return page.evaluate(() => {
     const dataset = localStorage.getItem('cardinal-notes:active-dataset')
     const prefix = dataset ? 'cardinal-notes:restore:' + dataset + ':' : 'cardinal-notes:'
-    return JSON.parse(localStorage.getItem(prefix + 'cards'))
+    return JSON.parse(localStorage.getItem(prefix + 'cards:v2'))
   })
 }
 
@@ -103,42 +87,33 @@ async function getPdfs(page) {
 }
 
 async function putShapes(page, pdf, shapes, addImage = false) {
-  await page.evaluate(async ({ pdf, shapes, addImage }) => {
-    const store = window.tlsync.store
-    const parentId = store.allRecords().find(r => r.typeName === 'page').id
-    const make = (id, type, x, index, props) => ({
-      typeName: 'shape', id: 'shape:' + id, type, parentId, index,
-      x, y: 75, rotation: 0, opacity: 1, isLocked: false, meta: {}, props,
-    })
-    const records = shapes.map(({ id, regionX, index, x }, i) =>
-      make(id, 'pdf-region', x ?? 80 + i * 150, index, {
-        w: 90, h: 90, pdfId: pdf, pageNumber: 1, rotation: 0,
-        xMin: regionX, xMax: regionX + 65, yMin: 655, yMax: 720,
-      }))
+  await page.evaluate(({ pdf, shapes, addImage }) => {
+    const editor = document.querySelector('.card-surface').noteEditor
+    const doc = editor.getDocument()
+    const transform = { x: 80, y: 75, scaleX: 1, scaleY: 1, rotation: 0, skewX: 0, skewY: 0 }
+    for (const { id, regionX, x } of shapes) {
+      doc.objects.push({
+        id, type: 'pdf-region', transform: { ...transform, x: x ?? 80 },
+        data: { pdfId: pdf, pageNumber: 1, rotation: 0, xMin: regionX, xMax: regionX + 65, yMin: 655, yMax: 720 },
+      })
+    }
     if (addImage) {
       const canvas = document.createElement('canvas')
       canvas.width = canvas.height = 16
       const ctx = canvas.getContext('2d')
       ctx.fillStyle = '#ff00bb'
       ctx.fillRect(0, 0, 16, 16)
-      const blob = await new Promise(resolve => canvas.toBlob(resolve))
-      const file = new File([blob], 'pixel.png', { type: 'image/png' })
-      const asset = { id: 'asset:fixture', typeName: 'asset', type: 'image', meta: {},
-        props: { name: file.name, w: 16, h: 16, src: null, mimeType: file.type, fileSize: file.size, isAnimated: false } }
-      asset.props.src = (await store.props.assets.upload(asset, file)).src
-      records.push(asset, make('photo', 'image', 380, 'a5',
-        { w: 70, h: 70, assetId: asset.id, playing: true, url: '', crop: null, flipX: false, flipY: false, altText: '' }))
+      doc.objects.push({ id: 'photo', type: 'image', transform: { ...transform, x: 365 },
+        data: { width: 40, height: 40, url: canvas.toDataURL() } })
     }
-    store.put(records)
+    editor.importDocument(doc)
   }, { pdf, shapes, addImage })
 }
 
 async function expectImage(page) {
   await expect.poll(() => page.evaluate(async () => {
-    const asset = window.tlsync?.store.get('asset:fixture')
-    if (!asset) return null
-    const localUrl = await window.tlsync.store.props.assets.resolve(asset)
-    if (!localUrl?.startsWith('blob:')) return null
+    const localUrl = document.querySelector('.card-surface')?.noteEditor?.committedDocument.objects.find(o => o.id === 'photo')?.data.url
+    if (!localUrl) return null
     const bitmap = await createImageBitmap(await (await fetch(localUrl)).blob())
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = 1
@@ -182,8 +157,8 @@ async function verifyLayout(page, browser, origin) {
   await expect(page.locator('.pdfViewer .page').first()).toBeVisible(timeout)
   await page.evaluate(() => {
     window.layoutFixture = {
-      editor: window.tldrawEditor ?? document.querySelector('.tl-container'),
-      store: window.tlsync.store,
+      editor: document.querySelector('.card-surface'),
+      store: document.querySelector('.card-surface').noteEditor,
       viewer: document.querySelector('.pdfViewer'),
       page: document.querySelector('.pdfViewer .page'),
     }
@@ -193,8 +168,8 @@ async function verifyLayout(page, browser, origin) {
   })
   const stillMounted = () => expect(page.evaluate(() => {
     const original = window.layoutFixture
-    return (window.tldrawEditor ?? document.querySelector('.tl-container')) === original.editor &&
-      window.tlsync.store === original.store && document.querySelector('.pdfViewer') === original.viewer &&
+    return (document.querySelector('.card-surface')) === original.editor &&
+      document.querySelector('.card-surface').noteEditor === original.store && document.querySelector('.pdfViewer') === original.viewer &&
       document.querySelector('.pdfViewer .page') === original.page
   })).resolves.toBe(true)
 
@@ -327,11 +302,13 @@ async function verifyIosSafeArea(browser, origin) {
       name: 'Safe area.pdf', mimeType: 'application/pdf', buffer: makePdf('Safe area'),
     })
     const pdf = page.locator('.pdfViewer .page').first()
-    const card = page.locator('.card-editor .tl-canvas')
+    const card = page.locator('.card-editor .card-surface')
+    const toolbar = page.getByRole('toolbar', { name: 'Card 工具' })
+    await expect.poll(() => toolbar.evaluate(el => new Set(Array.from(el.querySelectorAll('button'), b => b.offsetTop)).size)).toBe(1)
     await expect(pdf).toBeVisible(timeout)
     await expect(card).toBeVisible()
     await page.evaluate(() => {
-      window.safeAreaNodes = [document.querySelector('.pdfViewer .page'), document.querySelector('.card-editor .tl-canvas')]
+      window.safeAreaNodes = [document.querySelector('.pdfViewer .page'), document.querySelector('.card-editor .card-surface')]
     })
 
     for (const { width, height, top, left } of [
@@ -360,7 +337,7 @@ async function verifyIosSafeArea(browser, origin) {
       await more.press('Escape')
       expect(await page.evaluate(() =>
         window.safeAreaNodes[0] === document.querySelector('.pdfViewer .page') &&
-        window.safeAreaNodes[1] === document.querySelector('.card-editor .tl-canvas'),
+        window.safeAreaNodes[1] === document.querySelector('.card-editor .card-surface'),
       )).toBe(true)
     }
     console.log('Native iOS safe-area overrides followed rotation and inset changes; header menus aligned and PDF/Card stayed mounted.')
@@ -420,14 +397,14 @@ async function verifyNavigation(page, browser, origin) {
   await page.getByRole('separator').press('End')
   await expect(workspace).toHaveAttribute('data-mode', 'pdf')
   await expect(linked).toHaveCount(0)
-  await workspace.locator('.card-pane').evaluate((node) => { window.previousCanvas = node.querySelector('.tl-container') })
+  await workspace.locator('.card-pane').evaluate((node) => { window.previousCanvas = node.querySelector('.card-surface') })
   await page.getByRole('button', { name: '展开 Card，恢复双栏' }).click()
   await expect(workspace).toHaveAttribute('data-mode', 'split')
   await expect(linked).toBeHidden()
   await right.click()
   await beta.getByRole('button', { name: /^Beta[.]pdf/ }).click()
   await alpha.getByRole('button', { name: 'Card 2' }).click()
-  expect(await workspace.locator('.card-pane').evaluate(node => node.querySelector('.tl-container') === window.previousCanvas)).toBe(true)
+  expect(await workspace.locator('.card-pane').evaluate(node => node.querySelector('.card-surface') === window.previousCanvas)).toBe(true)
   const beforeCardIds = (await cardState(page)).items.map(({ id }) => id)
   await beta.getByRole('button', { name: 'Card 1' }).click()
   await expect(cardButton(page, 1)).toHaveAttribute('aria-pressed', 'true')
@@ -503,11 +480,11 @@ async function saveFolderName(library, name) {
 async function verifyLibrary(page) {
   await waitEditor(page)
   await page.evaluate(() => {
-    window.libraryStore = window.tlsync.store
+    window.libraryStore = document.querySelector('.card-surface').noteEditor
     window.libraryPdfPage = document.querySelector('.pdfViewer .page')
   })
   const library = await openLibrary(page)
-  expect(await page.evaluate(() => window.libraryStore === window.tlsync.store &&
+  expect(await page.evaluate(() => window.libraryStore === document.querySelector('.card-surface').noteEditor &&
     window.libraryPdfPage !== null && document.querySelector('.pdfViewer .page') === window.libraryPdfPage)).toBe(true)
   const rootTree = library.getByRole('region', { name: 'PDF 文件树' }).locator('.library-tree').first()
   const create = library.getByRole('button', { name: '新建文件夹', exact: true })
@@ -597,7 +574,7 @@ async function writeInvalidLibraryBackup(input, output, change) {
       const blob = await entry.getData(new BlobWriter(), { useWebWorkers: false })
       if (entry.filename === 'backup.json') {
         const manifest = JSON.parse(await blob.text())
-        expect(manifest.version).toBe(3)
+        expect(manifest.version).toBe(4)
         change(manifest.library)
         await writer.add(entry.filename, new TextReader(JSON.stringify(manifest)))
       } else await writer.add(entry.filename, new BlobReader(blob))
@@ -662,7 +639,7 @@ async function verifySessions(page, scratch) {
   await editWorkspace(page, '新建工作区', 'Reading')
   await expect(page.locator('.pdf-file-list .pane-tab')).toHaveCount(0)
   await expect(page.locator('.card-tabs .pane-tab')).toHaveCount(0)
-  await expect(page.locator('canvas.tl-canvas')).toHaveCount(0)
+  await expect(page.locator('.card-surface canvas')).toHaveCount(0)
   await page.getByLabel('选择 PDF 文件').setInputFiles({
     name: 'Study.pdf', mimeType: 'application/pdf', buffer: makePdf('Study', 2),
   })
@@ -685,15 +662,14 @@ async function verifySessions(page, scratch) {
   const atTwo = (await reading()).reading[studyId]
   const zoom = await page.getByLabel('缩放比例').textContent()
   expect(atTwo.scale).not.toBe('page-width')
-  await page.locator('[data-shape-id="shape:first-b"]').click({ button: 'right', force: true })
+  await page.evaluate(() => document.querySelector('.card-surface').noteEditor.select(['first-b']))
   const jumpToSource = page.getByText('跳转到 PDF 来源', { exact: true })
   await expect(jumpToSource).toBeVisible()
-  await expect(page.getByTestId('context-menu-sub.move-to-page-button')).toHaveCount(0)
   await jumpToSource.click()
   await expect(workspaceName(page, 'Reading')).toHaveAttribute('aria-current', 'page')
   await expect(pdfButton(page, 'Beta')).toHaveAttribute('aria-pressed', 'true')
   await selectPdf(page, 'Study')
-  await page.evaluate(() => window.tlsync.store.update('shape:photo', (shape) => ({ ...shape, y: shape.y + 7 })))
+  await page.evaluate(() => document.querySelector('.card-surface').noteEditor.updateObject('photo', { transform: { y: 82 } }))
   await editWorkspace(page, '新建工作区', 'Review')
   await selectPdf(page, 'Alpha')
   await cardsHandle(page).click()
@@ -706,13 +682,13 @@ async function verifySessions(page, scratch) {
   await expect(page.getByRole('separator')).toHaveAttribute('aria-valuenow', '50')
   await activateExistingCard(page, 'Card 1')
   await expectImage(page)
-  expect(await page.evaluate(() => window.tlsync.store.get('shape:photo').y)).toBe(82)
+  expect(await page.evaluate(() => document.querySelector('.card-surface').noteEditor.committedDocument.objects.find(o => o.id === 'photo').transform.y)).toBe(82)
   await page.getByRole('button', { name: '关闭 Card 1', exact: true }).click()
   await expect(cardButton(page, 1)).toHaveCount(0)
   await expect(cardButton(page, 2)).toHaveAttribute('aria-pressed', 'true')
   const menu = await manage(page)
   await menu.getByRole('button', { name: 'Reading', exact: true }).evaluate((button) => {
-    window.tlsync.store.update('shape:second-a', (shape) => ({ ...shape, y: shape.y + 11 }))
+    document.querySelector('.card-surface').noteEditor.updateObject('second-a', { transform: { y: 86 } })
     button.click()
   })
   await expect(workspaceName(page, 'Reading')).toHaveAttribute('aria-current', 'page')
@@ -730,11 +706,11 @@ async function verifySessions(page, scratch) {
   await expectImage(page)
 
   const remembered = (await sessionsOf(page)).activeId
-  await page.evaluate(() => { window.beforeHomeStore = window.tlsync.store })
+  await page.evaluate(() => { window.beforeHomeStore = document.querySelector('.card-surface').noteEditor })
   const header = page.getByRole('navigation', { name: '主导航' })
   await header.getByRole('button', { name: 'Home', exact: true }).click()
   await expect(homePage(page)).toBeVisible()
-  expect(await page.evaluate(() => window.beforeHomeStore === window.tlsync.store)).toBe(true)
+  expect(await page.evaluate(() => window.beforeHomeStore === document.querySelector('.card-surface').noteEditor)).toBe(true)
   await openLibrary(page)
   expect((await sessionsOf(page)).activeId).toBe(remembered)
   await page.reload()
@@ -743,7 +719,7 @@ async function verifySessions(page, scratch) {
 
   await switchWorkspace(page, 'Review')
   await waitEditor(page)
-  expect(await page.evaluate(() => window.tlsync.store.get('shape:second-a').y)).toBe(86)
+  expect(await page.evaluate(() => document.querySelector('.card-surface').noteEditor.committedDocument.objects.find(o => o.id === 'second-a').transform.y)).toBe(86)
   await editWorkspace(page, '重命名工作区', 'Revision', 'Review')
   const library = await openLibrary(page)
   await library.getByRole('button', { name: 'Beta.pdf', exact: true }).click()
@@ -813,268 +789,140 @@ async function verifyWorkspaceCleanup(page) {
 }
 
 async function verifyCardUi(browser, origin) {
-  const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, hasTouch: true })
-  const page = await context.newPage()
-  const errors = []
-  page.on('pageerror', error => errors.push(error.message))
-
+  const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, acceptDownloads: true })
   try {
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
     await page.goto(origin)
     await openGeneral(page)
     await waitEditor(page)
-
-    const toolbar = page.getByRole('toolbar', { name: 'Card 工具' })
-    const styles = page.getByRole('group', { name: 'Card 样式' })
-    const controls = (name) => styles.getByRole('group', { name, exact: true })
-    const favorites = controls('常用颜色')
-    const color = (name) => favorites.getByRole('button', { name, exact: true })
-    const paletteTrigger = favorites.getByRole('button', { name: '全部颜色', exact: true })
-    const palette = page.getByRole('group', { name: '全部原生颜色' })
-    const moreStyle = styles.getByRole('button', { name: '更多样式', exact: true })
-    const moreStyles = page.getByRole('group', { name: '更多样式', exact: true })
-    const extra = (id) => moreStyles.getByTestId('style.' + id)
-    const opacity = moreStyles.getByRole('slider')
-    const more = toolbar.getByRole('button', { name: /^更多工具/ })
-    const selectTool = (id) => toolbar.getByTestId('tools.' + id)
-    const canvas = page.getByTestId('canvas')
-
-    const sizeButton = (group, name) => controls(group).getByRole('button', { name: group + '：' + name, exact: true })
-    async function checkPresets() {
-      for (const [id, swatch, group, size] of [
-        ['draw', '蓝色', '粗细', '较粗'], ['text', '红色', '字号', '特大'], ['highlight', '黑色', '粗细', '较细'],
-        ['rectangle', '绿色', '粗细', '最细'], ['ellipse', '绿色', '粗细', '最细'], ['arrow', '绿色', '粗细', '最细'],
-      ]) {
-        await selectTool(id).tap()
-        await expect(selectTool(id)).toHaveAttribute('aria-pressed', 'true')
-        await expect(color(swatch)).toHaveAttribute('aria-pressed', 'true')
-        await expect(sizeButton(group, size)).toHaveAttribute('aria-pressed', 'true')
-      }
-      await selectTool('rectangle').tap()
-      await moreStyle.tap()
-      await expect(extra('fill-extra')).toHaveAttribute('data-isactive', 'true')
-      await moreStyle.tap()
-      await selectTool('text').tap()
-      await moreStyle.tap()
-      await expect(extra('font.serif')).toHaveAttribute('data-state', 'on')
-      await expect(opacity).toHaveAttribute('aria-valuenow', '75')
-      await moreStyle.tap()
-      await selectTool('highlight').tap()
-      await moreStyle.tap()
-      await expect(opacity).toHaveAttribute('aria-valuenow', '100')
-      await expect(extra('dash')).toHaveCount(0)
-      await expect(extra('font')).toHaveCount(0)
-      await moreStyle.tap()
-      await selectTool('draw').tap()
-      await moreStyle.tap()
-      await expect(extra('dash.dashed')).toHaveAttribute('data-state', 'on')
-      await expect(opacity).toHaveAttribute('aria-valuenow', '50')
-      await moreStyle.tap()
+    const surface = page.locator('.card-surface')
+    const tool = name => page.getByRole('toolbar', { name: 'Card 工具' }).getByRole('button', { name, exact: true })
+    const snapshot = () => surface.evaluate(({ noteEditor: e }) => ({ document: e.getDocument(), viewport: e.getSnapshot().viewport }))
+    const draw = async (x, y) => {
+      const area = await surface.boundingBox()
+      await page.mouse.move(area.x + x, area.y + y)
+      await page.mouse.down()
+      await page.mouse.move(area.x + x + 120, area.y + y + 75, { steps: 15 })
+      await page.mouse.up()
     }
-
-    for (const id of ['select', 'hand', 'draw', 'eraser', 'text', 'highlight', 'rectangle', 'ellipse', 'arrow']) {
-      await expect(selectTool(id)).toBeVisible()
-    }
-    await expect(toolbar.getByTestId('toolbar.undo')).toBeDisabled()
-    await expect(toolbar.getByTestId('toolbar.redo')).toBeDisabled()
-    await expect(page.getByTestId('page-menu.button')).toHaveCount(0)
-    await expect(styles).toHaveCount(0)
-    await more.tap()
-    const menu = page.getByRole('toolbar', { name: '更多工具', exact: true })
-    for (const id of ['line', 'note', 'frame', 'asset', 'laser']) {
-      await expect(menu.getByTestId('tools.more.' + id)).toBeAttached()
-    }
-    await expect(menu.getByTestId('tools.more.note')).toHaveAccessibleName(/便笺|Note/i)
-    await expect(menu.getByTestId('tools.more.arrow')).toHaveCount(0)
-    await menu.getByTestId('tools.more.line').tap()
-    await expect(more).toHaveAttribute('data-isactive', 'true')
-    await selectTool('ellipse').tap()
-    await expect(selectTool('ellipse')).toHaveAttribute('aria-pressed', 'true')
-    await selectTool('rectangle').tap()
-    await expect(selectTool('rectangle')).toHaveAttribute('aria-pressed', 'true')
-    await color('绿色').tap()
-    await sizeButton('粗细', '最细').tap()
-    await expect(extra('fill')).toHaveCount(0)
-    await expect(opacity).toHaveCount(0)
-    await moreStyle.tap()
-    await expect(extra('fill').getByRole('radio')).toHaveCount(3)
-    await expect(extra('dash').getByRole('radio')).toHaveCount(4)
-    await expect(extra('color')).toHaveCount(0)
-    await expect(extra('size')).toHaveCount(0)
-    await extra('fill-extra').tap()
-    await page.getByTestId('style.fill-extra.pattern').tap()
-    await expect(extra('fill-extra')).toHaveAttribute('data-isactive', 'true')
-    await moreStyle.tap()
-    await selectTool('text').tap()
-    await expect(controls('字号')).toBeVisible()
-    await color('红色').tap()
-    await sizeButton('字号', '特大').tap()
-    await moreStyle.tap()
-    await expect(extra('font').getByRole('radio')).toHaveCount(4)
-    await extra('font.serif').tap()
-    await expect(extra('font.serif')).toHaveAttribute('data-state', 'on')
-    await expect(extra('fill')).toHaveCount(0)
-    await opacity.press('End')
-    await opacity.press('ArrowLeft')
-    await moreStyle.tap()
-    await selectTool('hand').tap()
-    await expect(styles).toHaveCount(0)
-    await selectTool('highlight').tap()
-    await expect(selectTool('highlight')).toHaveAttribute('aria-pressed', 'true')
-    await color('蓝色').tap()
-    await color('黑色').tap()
-    await sizeButton('粗细', '最粗').tap()
-    await sizeButton('粗细', '较细').tap()
-    await selectTool('draw').tap()
-    await expect(controls('粗细').getByRole('button')).toHaveCount(4)
-    await paletteTrigger.tap()
-    await expect(palette.locator('.card-color-cell')).toHaveCount(13)
-    await palette.getByRole('button', { name: '加入常用颜色：紫色', exact: true }).tap()
-    await palette.getByRole('button', { name: '移出常用颜色：黄色', exact: true }).tap()
-    await paletteTrigger.tap()
-    await expect(color('紫色')).toBeVisible()
-    await expect(color('黄色')).toHaveCount(0)
-    await color('紫色').dragTo(color('蓝色'))
-    const savedColors = () => page.evaluate(() => JSON.parse(localStorage.getItem('cardinal-notes:card-favorite-colors')))
-    await expect.poll(savedColors).toEqual(['black', 'violet', 'blue', 'red', 'green'])
-    const touch = await context.newCDPSession(page)
-    const red = await color('红色').boundingBox()
-    const blue = await color('蓝色').boundingBox()
-    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: red.x + red.width / 2, y: red.y + red.height / 2 }] })
-    await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: blue.x + blue.width / 2, y: blue.y + blue.height / 2 }] })
-    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-    await expect.poll(savedColors).toEqual(['black', 'violet', 'red', 'blue', 'green'])
-    await color('蓝色').tap()
-    await expect(color('蓝色')).toHaveAttribute('aria-pressed', 'true')
-    await controls('粗细').getByRole('button', { name: '粗细：较粗', exact: true }).tap()
-    await moreStyle.tap()
-    await extra('dash.dashed').tap()
-    await opacity.press('End')
-    await opacity.press('ArrowLeft')
-    await opacity.press('ArrowLeft')
-    await moreStyle.tap()
-    await checkPresets()
-    await page.keyboard.press('a')
-    await expect(selectTool('arrow')).toHaveAttribute('aria-pressed', 'true')
-    await expect(color('绿色')).toHaveAttribute('aria-pressed', 'true')
-    await page.keyboard.press('d')
-    await expect(selectTool('draw')).toHaveAttribute('aria-pressed', 'true')
-    await expect(color('蓝色')).toHaveAttribute('aria-pressed', 'true')
-    const area = await canvas.boundingBox()
-    const x = area.x + area.width * .45
-    const y = area.y + area.height * .4
-    await page.mouse.move(x, y)
-    await page.mouse.down()
-    await page.mouse.move(x + 44, y + 9, { steps: 12 })
-    await page.mouse.up()
-    const strokes = () => page.evaluate(() => window.tlsync.store.allRecords().filter((r) => r.type === 'draw'))
-    await expect.poll(async () => (await strokes()).map(({ props, opacity }) => [props.color, props.size, props.dash, opacity]))
-      .toEqual([['blue', 'l', 'dashed', 0.5]])
-    await toolbar.getByTestId('toolbar.undo').click()
-    await expect.poll(async () => (await strokes()).length).toBe(0)
-    await toolbar.getByTestId('toolbar.redo').click()
-    await expect.poll(async () => (await strokes()).length).toBe(1)
-    await page.keyboard.press('v')
-    await expect(selectTool('select')).toHaveAttribute('aria-pressed', 'true')
-    await expect(styles).toHaveCount(0)
-    await page.mouse.click(x + 18, y + 4)
-    await expect(controls('粗细')).toBeVisible()
-    await page.keyboard.press('Control+Enter')
-    await expect(color('黑色')).toBeFocused()
-    await color('红色').tap()
-    await toolbar.getByTestId('toolbar.undo').click()
-    await expect.poll(async () => (await strokes())[0]?.props.color).toBe('blue')
-    await toolbar.getByTestId('toolbar.redo').click()
-    await expect.poll(async () => (await strokes())[0]?.props.color).toBe('red')
-    await moreStyle.tap()
-    await opacity.press('Home')
-    await opacity.press('ArrowRight')
-    await moreStyle.tap()
-    await expect.poll(async () => {
-      const [shape] = await strokes()
-      return [shape?.props.color, shape?.opacity]
-    }).toEqual(['red', 0.25])
-
-    // A legacy page remains intact and the disabled UI shortcut cannot switch to it.
-    const currentPage = (await strokes())[0].parentId
-    await page.evaluate((currentPage) => {
-      const store = window.tlsync.store
-      store.put([{ ...store.get(currentPage), id: 'page:legacy-card-ui', index: 'a2', name: 'Legacy page' }])
-    }, currentPage)
-    await canvas.click({ position: { x: 120, y: 190 } })
-    await page.keyboard.press('Alt+ArrowRight')
-    const pageState = () => page.evaluate(() => {
-      const records = window.tlsync.store.allRecords()
-      return { current: records.find((r) => r.typeName === 'instance').currentPageId,
-        pages: records.filter((r) => r.typeName === 'page').map((r) => r.id).sort() }
-    })
-    expect(await pageState()).toEqual({ current: currentPage, pages: [currentPage, 'page:legacy-card-ui'].sort() })
+    await expect(tool('画笔')).toHaveAttribute('aria-pressed', 'true')
+    await draw(85, 145)
+    const options = page.getByRole('group', { name: '工具选项' })
+    await expect(tool('插入 PDF 选区')).toBeVisible()
+    await tool('荧光笔').click()
+    await expect(options.getByLabel('笔型')).toHaveCount(0)
+    await options.getByRole('button', { name: '绿色' }).click()
+    await tool('画笔').click()
+    await expect(options.getByLabel('笔型')).toBeVisible()
+    await expect(options.getByRole('button', { name: '墨黑' })).toHaveAttribute('aria-pressed', 'true')
+    await page.getByLabel('笔迹引擎').selectOption('perfect-freehand')
+    await expect(options.getByLabel('平滑')).toBeVisible()
+    await draw(85, 240)
+    await tool('矩形').click()
+    await options.getByRole('button', { name: '描边' }).click()
+    await options.getByRole('button', { name: '紫色' }).click()
+    await draw(280, 140)
+    expect((await snapshot()).document.objects.at(-1).data).toMatchObject({ color: '#655ab0', strokeWidth: 3.5 })
+    await tool('撤销').click()
+    expect((await snapshot()).document.objects.map(o => o.data.algorithm)).toEqual(['goodnotes-ink-1.2', 'perfect-freehand'])
+    await tool('重做').click()
+    await tool('选择').click()
+    await expect(options).toHaveCount(0)
+    const hover = () => surface.evaluate(({ noteEditor: e }) => e.app.editor.hoverTarget?.tag ?? null)
+    await surface.hover({ position: { x: 330, y: 180 } })
+    await expect.poll(hover).toBe('Rect')
+    await page.mouse.wheel(0, 100)
+    await expect.poll(hover).toBeNull()
+    await page.mouse.wheel(0, -100)
+    await expect.poll(hover).toBe('Rect')
+    await surface.click({ position: { x: 330, y: 180 } })
+    await expect(page.getByLabel('删除所选')).toBeVisible()
+    await page.mouse.wheel(0, 80)
+    await expect.poll(async () => (await snapshot()).viewport.y).toBe(-80)
+    await expect(page.getByLabel('删除所选')).toBeVisible()
+    await tool('平移').click()
+    await expect(options.getByLabel('仅双指平移')).toBeVisible()
+    await draw(130, 180)
+    await page.getByRole('button', { name: '放大画布' }).click()
+    const first = await snapshot()
+    expect(first.viewport.zoom).toBe(1.25)
+    expect(first.document.objects.map(o => o.type)).toEqual(['ink', 'ink', 'rectangle'])
     await page.getByRole('button', { name: '新建 Card', exact: true }).click()
     await expect(cardButton(page, 2)).toHaveAttribute('aria-pressed', 'true')
-    await checkPresets()
-    // Dragging an arrow directly out of the toolbar while Draw is active uses Shape defaults.
-    const arrow = await selectTool('arrow').boundingBox()
-    await page.mouse.move(arrow.x + arrow.width / 2, arrow.y + arrow.height / 2)
-    await page.mouse.down()
-    await page.mouse.move(arrow.x, arrow.y - 130, { steps: 10 })
-    await page.mouse.up()
-    await expect.poll(() => page.evaluate(() => window.tlsync.store.allRecords()
-      .filter((record) => record.type === 'arrow').map(({ props }) => [props.color, props.size]))).toEqual([['green', 's']])
-    await more.tap()
-    const triangle = await menu.getByTestId('tools.more.triangle').boundingBox()
-    await page.mouse.move(triangle.x + triangle.width / 2, triangle.y + triangle.height / 2)
-    await page.mouse.down()
-    await page.mouse.move(triangle.x, triangle.y - 120, { steps: 10 })
-    await page.mouse.up()
-    await expect.poll(() => page.evaluate(() => window.tlsync.store.allRecords()
-      .filter((record) => record.type === 'geo').map(({ props }) => [props.geo, props.color, props.size])))
-      .toEqual([['triangle', 'green', 's']])
-    await cardButton(page, 1).click()
-    const { items: [first] } = await cardState(page)
-    await waitEditor(page, first.persistenceKey)
-    expect((await strokes())[0].props.color).toBe('red')
-    await page.reload()
-    await waitEditor(page, first.persistenceKey)
-    expect((await strokes())[0].props.color).toBe('red')
-    expect(await pageState()).toEqual({ current: currentPage, pages: [currentPage, 'page:legacy-card-ui'].sort() })
-    await expect(page.getByTestId('page-menu.button')).toHaveCount(0)
-    expect(await savedColors()).toEqual(['black', 'violet', 'red', 'blue', 'green'])
-    await checkPresets()
-
-    await page.setViewportSize({ width: 390, height: 768 })
-    await selectTool('text').tap()
-    await expect(controls('字号')).toBeVisible()
-    const pane = await page.locator('.card-pane').boundingBox()
-    const bar = await toolbar.boundingBox()
-    const styleBar = await styles.boundingBox()
-    expect(Math.abs(bar.x + bar.width / 2 - pane.x - pane.width / 2)).toBeLessThan(1)
-    expect(bar.width).toBeLessThanOrEqual(pane.width)
-    expect(styleBar.y + styleBar.height).toBeLessThan(bar.y)
-    await expect(more).toBeInViewport()
-    await paletteTrigger.tap()
-    await expect(palette).toBeVisible()
-    const paletteBox = await palette.boundingBox()
-    expect(paletteBox.x).toBeGreaterThanOrEqual(pane.x - 1)
-    expect(paletteBox.x + paletteBox.width).toBeLessThanOrEqual(pane.x + pane.width + 1)
-    await paletteTrigger.tap()
-    await more.tap()
-    await expect(menu.getByTestId('tools.more.line')).toBeInViewport()
-    const toolsGrid = await menu.boundingBox()
-    expect(toolsGrid.x).toBeGreaterThanOrEqual(pane.x - 1)
-    expect(toolsGrid.x + toolsGrid.width).toBeLessThanOrEqual(pane.x + pane.width + 1)
+    const cards = (await cardState(page)).items
+    await waitEditor(page, cards[1].persistenceKey)
+    expect((await snapshot()).document.objects).toEqual([])
+    await tool('椭圆').click()
+    await draw(215, 260)
+    await tool('文字').click()
+    await options.getByLabel('字号').press('ArrowRight')
+    await surface.click({ position: { x: 90, y: 120 } })
+    await tool('选择').click()
+    await surface.dblclick({ position: { x: 130, y: 132 } })
+    await page.locator('.leafer-text-editor').fill('Cardinal 笔记')
     await page.keyboard.press('Escape')
-    await selectTool('text').tap()
-    await moreStyle.tap()
-    await expect(moreStyles).toBeVisible()
-    const expanded = await moreStyles.boundingBox()
-    expect(expanded.x).toBeGreaterThanOrEqual(pane.x - 1)
-    expect(expanded.x + expanded.width).toBeLessThanOrEqual(pane.x + pane.width + 1)
+    const second = await snapshot()
+    expect(second.document.objects.at(-1).data).toMatchObject({ text: 'Cardinal 笔记', fontSize: 25 })
+    await download(page, path.join(scratch, 'new-objects.zip'))
+    await cardButton(page, 1).click()
+    await waitEditor(page, cards[0].persistenceKey)
+    expect(await snapshot()).toEqual(first)
+    await page.reload()
+    await waitEditor(page, cards[0].persistenceKey)
+    expect(await snapshot()).toEqual(first)
+    if (process.env.CARDINAL_SCREENSHOT) await page.screenshot({path: process.env.CARDINAL_SCREENSHOT})
+    const zip = path.join(scratch, 'ink.zip')
+    await download(page, zip)
+    await restore(page, zip)
+    expect(await snapshot()).toEqual(first)
+    await cardButton(page, 2).click()
+    await waitEditor(page, (await cardState(page)).items[1].persistenceKey)
+    expect(await snapshot()).toEqual(second)
+    await tool('橡皮擦').click()
+    await options.getByRole('button', { name: '仅笔迹' }).click()
+    await surface.click({ position: { x: 280, y: 293 } })
+    expect((await snapshot()).document.objects).toHaveLength(2)
+    await options.getByRole('button', { name: '全部对象' }).click()
+    await surface.click({ position: { x: 280, y: 293 } })
+    expect((await snapshot()).document.objects.map(o => o.type)).toEqual(['text'])
+    await page.evaluate(() => {
+      const put = IDBObjectStore.prototype.put
+      window.objectWrites = 0
+      IDBObjectStore.prototype.put = function () {
+        if (this.name === 'objects') {
+          window.objectWrites++
+          if (window.objectWrites === 1) throw new DOMException('Injected quota failure', 'QuotaExceededError')
+        }
+        return put.apply(this, arguments)
+      }
+    })
+    await tool('画笔').click()
+    const { x, y } = await surface.boundingBox()
+    const cdp = await context.newCDPSession(page)
+    for (const [type, dx, force] of [['mousePressed', 0, .2], ['mouseMoved', 40, .8], ['mouseReleased', 80, 0]]) {
+      await cdp.send('Input.dispatchMouseEvent', { type, x: x + 210 + dx, y: y + 170, pointerType: 'pen',
+        button: 'left', buttons: force ? 1 : 0, force })
+    }
+    await cdp.detach()
+    expect((await snapshot()).document.objects.at(-1).data.pencil.some(sample => sample[2] > .7)).toBe(true)
+    await expect(page.getByRole('alert')).toContainText('画布保存失败')
+    await page.getByRole('button', { name: '重试', exact: true }).click()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await page.getByRole('button', { name: '放大画布' }).click()
+    const recovered = await snapshot()
+    await download(page, path.join(scratch, 'retry.zip'))
+    expect(await page.evaluate(() => window.objectWrites)).toBe(2)
+    await page.reload()
+    await waitEditor(page)
+    expect(await snapshot()).toEqual(recovered)
+    await page.setViewportSize({ width: 740, height: 680 })
+    await expect.poll(() => page.locator('.card-tool-bar').evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth))).toBe(true)
     expect(errors).toEqual([])
-    console.log('Native Card pickers, overflow tool drag, independent presets, color reordering and narrow layout passed.')
-  } finally {
-    await context.close()
-  }
+    console.log('Both ink engines, shapes, history, independent Card documents and views passed switching, reload and ZIP restore.')
+  } finally { await context.close() }
 }
-
 
 async function verifyPdfViewer(browser, origin) {
   const context = await browser.newContext({
@@ -1168,14 +1016,14 @@ async function verifyPdfViewer(browser, origin) {
     await expect(cardButton(page, 2)).toHaveAttribute('aria-pressed', 'true')
     const { items } = await cardState(page)
     const ids = await getPdfs(page)
-    const regionShape = () => page.evaluate(() => window.tlsync?.store.allRecords().filter(({ type }) => type === 'pdf-region') ?? [])
+    const regionShape = () => page.evaluate(() => document.querySelector('.card-surface')?.noteEditor?.committedDocument.objects.filter(({ type }) => type === 'pdf-region') ?? [])
     await expect.poll(async () => (await regionShape()).length, timeout).toBe(1)
     const [selected] = await regionShape()
-    expect(selected.props).toMatchObject({ pdfId: ids['Viewer.pdf'], pageNumber: 2, rotation: 180 })
+    expect(selected.data).toMatchObject({ pdfId: ids['Viewer.pdf'], pageNumber: 2, rotation: 180 })
     for (const [key, value] of Object.entries({ xMin: 275.4, xMax: 459, yMin: 198, yMax: 332.64 })) {
-      expect(Math.abs(selected.props[key] - value)).toBeLessThan(4)
+      expect(Math.abs(selected.data[key] - value)).toBeLessThan(4)
     }
-    await expect(page.getByLabel('PDF 第 2 页选区')).toBeVisible(timeout)
+    await expect(page.getByText('跳转到 PDF 来源', { exact: true })).toBeVisible(timeout)
     await expect(marker(page)).toHaveCount(1, timeout)
     await button('插入 PDF 选区').click()
     await selectArea([.42, .45], [.66, .53])
@@ -1204,7 +1052,7 @@ async function verifyPdfViewer(browser, origin) {
     await expect(thumbnails.getByRole('button', { name: '跳至第 1 页' })).toBeVisible()
     await button('关闭侧栏').click()
     const inserted = (await regionShape()).find(({ id }) => id !== selected.id)
-    await page.locator('[data-shape-id="' + inserted.id + '"]').click({ button: 'right', force: true })
+    await page.evaluate(id => document.querySelector('.card-surface').noteEditor.select([id]), inserted.id)
     await page.getByText('跳转到 PDF 来源', { exact: true }).click()
     await expect(pdfButton(page, 'Viewer')).toHaveAttribute('aria-pressed', 'true')
     await expect(pageNumber).toHaveValue('2', timeout)
@@ -1230,7 +1078,7 @@ async function verifyPdfViewer(browser, origin) {
     await expect(pageNumber).toHaveValue('2', timeout)
     await expect.poll(() => rendered.evaluate(canvas => canvas.height > canvas.width), timeout).toBe(true)
     await expect(marker(page)).toHaveCount(2, timeout)
-    await expect.poll(async () => (await regionShape()).map(({ props }) => props), timeout).toContainEqual(selected.props)
+    await expect.poll(async () => (await regionShape()).map(({ data }) => data), timeout).toContainEqual(selected.data)
 
     const backup = path.join(scratch, 'pdf-viewer.zip')
     await download(page, backup)
@@ -1261,8 +1109,7 @@ async function verifyPdfViewer(browser, origin) {
 }
 
 async function run() {
-  if (verifyLegacy) buildOld()
-  let dist = verifyLegacy ? oldDist : newDist
+  const dist = newDist
   const mime = { '.html': 'text/html;charset=utf-8', '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css',
     '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' }
   const server = http.createServer((request, response) => {
@@ -1287,8 +1134,8 @@ async function run() {
       const getAll = IDBObjectStore.prototype.getAll
       window.shapeReads = []
       IDBObjectStore.prototype.getAll = function (query, count) {
-        if (this.name === 'records' && query?.lower === 'shape:') {
-          const name = this.transaction.db.name
+        if (this.name === 'objects' && query?.lower?.[1] === 'pdf-region') {
+          const name = query.lower[0]
           window.shapeReads.push(name)
           if (sessionStorage.getItem('test-failed-shape-read') === name) throw new DOMException('test read failure')
         }
@@ -1296,12 +1143,10 @@ async function run() {
       }
     })
     await page.goto(origin)
-    if (!verifyLegacy) {
-      await expect(homePage(page)).toBeVisible()
-      await expect(page.locator('.editor-page')).toBeHidden()
-      expect((await sessionsOf(page))?.activeId ?? null).toBeNull()
-      await openGeneral(page)
-    }
+    await expect(homePage(page)).toBeVisible()
+    await expect(page.locator('.editor-page')).toBeHidden()
+    expect((await sessionsOf(page))?.activeId ?? null).toBeNull()
+    await openGeneral(page)
     await waitEditor(page)
     await expect(workspaceMenu(page).getByText('PencilKit Test', { exact: true })).toHaveCount(0)
     await page.locator('input[aria-label="选择 PDF 文件"], .pdf-bar input').setInputFiles([
@@ -1313,6 +1158,12 @@ async function run() {
     const { items: [first] } = await cardState(page)
     await putShapes(page, pdfIds['Alpha.pdf'], [{ id: 'first-a', regionX: 45, index: 'a1' }], true)
     await putShapes(page, pdfIds['Beta.pdf'], [{ id: 'first-b', regionX: 135, index: 'a2', x: 230 }])
+    // Alpha's first crop is solid blue. Confirm the editor paints the source, not a placeholder.
+    await expect.poll(() => page.locator('.card-surface canvas').evaluateAll(layers => layers.some(canvas => {
+      const ratio = canvas.width / canvas.clientWidth
+      const pixel = canvas.getContext('2d')?.getImageData(110 * ratio, 108 * ratio, 1, 1).data
+      return pixel && pixel[0] < 15 && pixel[1] > 80 && pixel[2] > 150 && pixel[3] === 255
+    })), timeout).toBe(true)
     await page.getByRole('button', { name: '新建 Card', exact: true }).click()
     await expect(cardButton(page, 2)).toHaveAttribute('aria-pressed', 'true')
     const { items: [, second] } = await cardState(page)
@@ -1325,19 +1176,14 @@ async function run() {
     await download(page, oldZip)
     console.log('Two Cards, two PDFs, three region shapes and an image exported as a workspace backup.')
 
-    dist = newDist
     await page.reload()
-    if (verifyLegacy) {
-      await expect(homePage(page)).toBeVisible()
-      await openGeneral(page)
-    }
     await waitEditor(page, second.persistenceKey)
     await expect(marker(page)).toHaveCount(2, timeout)
     await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key))?.length, cachePrefix + first.persistenceKey), timeout).toBe(2)
     await page.reload()
     await waitEditor(page, second.persistenceKey)
     await expect(marker(page)).toHaveCount(2, timeout)
-    expect(await page.evaluate(() => window.shapeReads)).not.toContain('TLDRAW_DOCUMENT_v2' + first.persistenceKey)
+    expect(await page.evaluate(() => window.shapeReads)).not.toContain(first.persistenceKey)
     await selectPdf(page, 'Beta')
     await expect(marker(page)).toHaveCount(1, timeout)
     await marker(page).getByRole('button').click()
@@ -1351,11 +1197,11 @@ async function run() {
     await page.evaluate(key => localStorage.setItem(key, '{"invalid":true}'), cachePrefix + first.persistenceKey)
     await page.reload()
     await expect(marker(page)).toHaveCount(2, timeout)
-    expect(await page.evaluate(() => window.shapeReads)).toContain('TLDRAW_DOCUMENT_v2' + first.persistenceKey)
+    expect(await page.evaluate(() => window.shapeReads)).toContain(first.persistenceKey)
     await page.evaluate(({ key, db }) => {
       sessionStorage.setItem('test-failed-shape-read', db)
       localStorage.removeItem(key)
-    }, { key: cachePrefix + first.persistenceKey, db: 'TLDRAW_DOCUMENT_v2' + first.persistenceKey })
+    }, { key: cachePrefix + first.persistenceKey, db: first.persistenceKey })
     await page.reload()
     await expect(marker(page)).toHaveCount(1, timeout)
     await expect(page.getByText('部分 PDF 引用尚未确认。')).toBeVisible()
@@ -1393,11 +1239,12 @@ async function run() {
     const positions = () => marker(page).evaluateAll(nodes => nodes.map(node => node.style.left).sort().join(','))
     const oldPositions = await positions()
     await peer.evaluate(() => {
-      const store = window.tlsync.store
-      store.update('shape:peer-a', shape => ({ ...shape, props: { ...shape.props, xMin: 405, xMax: 470 } }))
+      const editor = document.querySelector('.card-surface').noteEditor
+      const region = editor.committedDocument.objects.find(o => o.id === 'peer-a')
+      editor.updateObject(region.id, { data: { ...region.data, xMin: 405, xMax: 470 } })
     })
     await expect.poll(positions, timeout).not.toBe(oldPositions)
-    await peer.evaluate(() => window.tlsync.store.remove(['shape:peer-a']))
+    await peer.evaluate(() => document.querySelector('.card-surface').noteEditor.removeObjects(['peer-a']))
     await expect(marker(page)).toHaveCount(2, timeout)
     await putShapes(peer, pdfIds['Alpha.pdf'], [{ id: 'crash-a', regionX: 335, index: 'a4' }])
     await expect(marker(page)).toHaveCount(3, timeout)
@@ -1421,18 +1268,16 @@ async function run() {
     await waitEditor(restored, (await cardState(restored)).items[0].persistenceKey)
     await expectImage(restored)
     await restored.evaluate(() => {
-      const store = window.tlsync.store
-      store.update('shape:photo', shape => ({ ...shape, x: 390 }))
-      const camera = store.allRecords().find(record => record.typeName === 'camera')
-      store.put([{ ...camera, x: 12, z: 0.95 }])
+      const editor = document.querySelector('.card-surface').noteEditor
+      editor.updateObject('photo', { transform: { x: 390 } })
+      editor.setViewport({ x: 12, y: 0, zoom: 0.95 })
     })
     await selectPdf(restored, 'Beta')
     await expect(marker(restored)).toHaveCount(1, timeout)
-    await restored.waitForFunction(() => window.tlsync?.diffQueue.length === 0 && !window.tlsync.isPersisting)
     await restored.reload()
     await expect(marker(restored)).toHaveCount(1, timeout)
     await expectImage(restored)
-    expect(await restored.evaluate(() => window.tlsync.store.get('shape:photo').x)).toBe(390)
+    expect(await restored.evaluate(() => document.querySelector('.card-surface').noteEditor.committedDocument.objects.find(o => o.id === 'photo').transform.x)).toBe(390)
     await verifyLibrary(restored)
     await verifySessions(restored, scratch)
     const savedLibrary = await storedLibrary(restored)
@@ -1461,8 +1306,8 @@ async function run() {
     await expectImage(imported)
     await expect(marker(imported)).toHaveCount(1, timeout)
     expect(await imported.evaluate(() => ({
-      imageX: window.tlsync.store.get('shape:photo').x,
-      zoom: window.tlsync.store.allRecords().find(record => record.typeName === 'camera').z,
+      imageX: document.querySelector('.card-surface').noteEditor.committedDocument.objects.find(o => o.id === 'photo').transform.x,
+      zoom: document.querySelector('.card-surface').noteEditor.getSnapshot().viewport.zoom,
     }))).toEqual({ imageX: 390, zoom: 0.95 })
     await imported.evaluate(() => {
       const dataset = localStorage.getItem('cardinal-notes:active-dataset')
@@ -1498,7 +1343,7 @@ async function run() {
     await expect(imported.getByRole('alert')).toContainText('无效的文件夹或 PDF 位置', timeout)
     expect(await imported.evaluate(() => localStorage.getItem('cardinal-notes:active-dataset'))).toBe(pointer)
     await expectImage(imported)
-    console.log('ZIP v3 restored folder IDs and placements. Malformed folder hierarchy was rejected before staging.')
+    console.log('ZIP v4 restored folder IDs and placements. Malformed folder hierarchy was rejected before staging.')
     await imported.evaluate(() => {
       const set = Storage.prototype.setItem
       Storage.prototype.setItem = function (key, value) {
@@ -1536,9 +1381,5 @@ async function run() {
 run().catch(error => { console.error(error); process.exitCode = 1 }).finally(() => {
   if (path.dirname(fs.realpathSync(scratch)).toLowerCase() !== tempRoot.toLowerCase() ||
       !path.basename(scratch).startsWith('cardinal-reference-fixtures-')) throw new Error('Unexpected test directory')
-  for (const link of ['node_modules', 'public']) {
-    const entry = path.join(scratch, 'old', link)
-    if (fs.existsSync(entry) && fs.lstatSync(entry).isSymbolicLink()) fs.unlinkSync(entry)
-  }
   fs.rmSync(scratch, { recursive: true, force: true })
 })

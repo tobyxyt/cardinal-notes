@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { TLStore } from 'tldraw'
+import type { NoteEditor } from '../editor'
 import type { PdfRegion, PdfRegionReference } from '../pdf/pdfRegion'
 import type { Card } from './cardStorage'
 import { readReferences, REFERENCE_CHANGE, REFERENCE_INDEX_PREFIX, regionIn } from './pdfReferenceIndex'
@@ -102,17 +102,16 @@ export function useCardPdfReferences(items: Card[], report: (references: PdfRegi
     ))
   }, [items, byCard, report])
 
-  function watchReferences(cardId: string, store: TLStore) {
+  function watchReferences(cardId: string, editor: NoteEditor) {
     active.current = cardId
     const key = items.find(({ id }) => id === cardId)?.persistenceKey
-    const shapes = store.query.records('shape', () => ({ type: { eq: 'pdf-region' } })).get()
-    const regions = new Map<string, PdfRegion>(shapes.flatMap((record) => {
-      const region = regionIn(record)
-      return region ? [[record.id, region] as const] : []
-    }))
+    let revision = -1
     let previous = ''
     function publish() {
-      const next = [...regions.values()]
+      const current = editor.getSnapshot().revision
+      if (revision === current) return
+      revision = current
+      const next = editor.committedDocument.objects.flatMap(record => regionIn(record) ?? [])
       const signature = JSON.stringify(next)
       if (signature === previous) return
       previous = signature
@@ -120,19 +119,7 @@ export function useCardPdfReferences(items: Card[], report: (references: PdfRegi
       if (key) channel.current?.postMessage({ persistenceKey: key })
     }
     publish()
-    const unlisten = store.listen(({ changes }) => {
-      let changed = false
-      for (const id of Object.keys(changes.removed)) changed = regions.delete(id) || changed
-      const upserts = [...Object.values(changes.added), ...Object.values(changes.updated).map(([, after]) => after)]
-      for (const record of upserts) {
-        const region = regionIn(record)
-        if (region) {
-          regions.set(record.id, region)
-          changed = true
-        } else changed = regions.delete(record.id) || changed
-      }
-      if (changed) publish()
-    }, { scope: 'document', source: 'all' })
+    const unlisten = editor.subscribe(publish)
     return () => {
       unlisten()
       if (active.current === cardId) active.current = null

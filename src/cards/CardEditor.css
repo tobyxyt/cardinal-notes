@@ -1,144 +1,98 @@
 .card-workspace { grid-template-columns: minmax(0, 1fr); }
-.card-editor { position: relative; min-width: 0; min-height: 0; }
-
+.card-editor { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface); }
+.card-surface { position: absolute; inset: 0; outline: none; isolation: isolate; overflow: hidden; }
 .card-tool-dock {
+  position: absolute;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  left: 8px;
+  right: 8px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  min-width: 0;
-  max-width: calc(100% - 16px);
-  margin-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  pointer-events: none;
 }
-
-/* Leave room for the native zoom controls when the Card pane is narrow. */
-@container (max-width: 620px) {
-  .card-tool-dock { margin-bottom: calc(47px + env(safe-area-inset-bottom, 0px)); }
-}
-
-.card-tool-dock .card-tool-bar, .card-style-dock {
-  box-sizing: border-box;
+.card-tool-bar, .card-zoom, .card-save-error {
   display: flex;
-  flex-wrap: wrap;
   justify-content: center;
-  gap: 3px;
+  align-items: center;
+  flex-wrap: wrap;
+  box-sizing: border-box;
   max-width: 100%;
+  gap: 2px;
   padding: 4px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
   color: var(--ink);
-  box-shadow: 0 3px 14px #29253719;
+  box-shadow: 0 3px 14px #29253714;
   pointer-events: auto;
 }
-
-.card-tool-bar {
-  --tl-color-selected: var(--selected);
-  --tl-color-selected-contrast: var(--accent);
-  --tl-color-hint: var(--selected);
-}
-
-.card-tool-bar button {
-  box-sizing: border-box;
-  width: var(--tool-size);
-  min-width: var(--tool-size);
-  height: var(--tool-size);
-  border-radius: 7px;
-  color: var(--muted);
-}
-
-.card-style-dock { --card-style-target: 30px; gap: 3px 7px; }
-.card-style-group {
-  display: flex;
-  flex: 0 1 auto;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 1px;
-  max-width: 100%;
-  padding: 1px;
-  border-radius: 8px;
-  background: var(--chrome);
-}
-
-.card-style-option {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: var(--card-style-target, 34px);
-  height: var(--card-style-target, 34px);
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  color: var(--muted);
-  background: transparent;
-  cursor: pointer;
-  touch-action: manipulation;
-}
-
-.card-tool-bar button[aria-pressed='true'], .card-tool-bar button[data-isactive='true'],
-.card-tool-bar button[data-state='open'], .card-style-option[aria-pressed='true'],
-.card-style-option[aria-expanded='true'] {
+.card-zoom { position: absolute; left: 10px; top: 10px; padding: 1px; border-radius: 10px; }
+.card-zoom .text-button { padding: 0 3px; font-size: 12px; min-width: 42px; }
+.card-tool-bar button { touch-action: manipulation; }
+.card-tool-bar .tool-button { width: var(--tool-size); font-size: 21px; padding: 0; }
+.card-tool-bar button[aria-pressed='true'], .card-tool-bar button[aria-expanded='true'] {
   background: var(--selected);
   color: var(--accent);
 }
-.card-style-option[aria-pressed='true'] { box-shadow: inset 0 0 0 1px var(--focus); }
-.card-tool-bar button:focus-visible, .card-style-option:focus-visible, .card-color-favorite-toggle:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
+.card-main-tools button:disabled { opacity: .36; cursor: default; }
+.card-history { display: flex; gap: 2px; align-items: center; }
+.card-divider { width: 1px; height: 20px; margin: 0 3px; background: var(--line); }
+.card-settings { gap: 4px 10px; padding: 5px 8px; font-size: 13px; }
+.card-option {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  min-height: var(--tool-size);
+  color: var(--muted);
+  white-space: nowrap;
 }
-@media (hover: hover) {
-  .card-style-option:hover, .card-tool-bar button:hover:enabled { background: var(--hover); }
-}
-.card-line-preview { width: 21px; height: 20px; }
-.card-favorite-swatch { touch-action: none; }
-.card-favorite-swatch[data-drop-target] { outline: 2px dashed var(--focus); outline-offset: -2px; }
-.card-color-swatch {
+.card-settings select, .card-segment {
   box-sizing: border-box;
+  min-height: calc(var(--tool-size) - 2px);
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--chrome);
+  color: var(--ink);
+  font: inherit;
+  padding-inline: 5px;
+}
+.card-settings button { font: inherit; border: 0; background: transparent; color: inherit; cursor: pointer; }
+.card-segment { gap: 2px; padding: 2px; }
+.card-segment button { min-height: calc(var(--tool-size) - 6px); padding: 0 12px; border-radius: 6px; }
+.card-segment button[aria-pressed=true] { color: var(--accent); background: var(--selected); font-weight: 600; }
+.card-colors { gap: 0; }
+.card-colors button, .card-custom {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: var(--tool-size);
+  padding: 0;
+  border-radius: 8px;
+  position: relative;
+}
+.card-colors span, .card-custom::before {
   width: 17px;
   height: 17px;
-  border: 1px solid #29253735;
-  border-radius: 5px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px #0001;
 }
-
-.card-color-picker { box-sizing: border-box; padding: 8px; width: min(218px, calc(100cqi - 16px)); color: var(--ink); background: var(--surface); }
-.card-palette-label { padding: 0 3px 4px; font-weight: 650; }
-.card-palette-label small { display: block; color: var(--muted); font-weight: 400; }
-.card-color-grid {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 2px;
-  width: 100%;
-}
-.card-color-cell { display: grid; justify-items: center; border-radius: 6px; background: var(--chrome); }
-.card-color-picker .card-style-option { max-width: 100%; }
-.card-color-favorite-toggle {
-  width: 100%;
-  min-height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  color: var(--muted);
-  background: transparent;
-  cursor: pointer;
-  touch-action: manipulation;
-}
-.card-color-favorite-toggle[aria-pressed='true'] { color: var(--accent); }
-
-.card-more-grid {
-  box-sizing: border-box;
-  width: min(168px, calc(100cqi - 16px));
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  touch-action: none;
-}
-@container (max-width: 180px) {
-  .card-more-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-
+.card-colors button[aria-pressed=true] { background: transparent; }
+.card-colors button[aria-pressed=true] span { outline: 1.5px solid var(--focus); outline-offset: 2px; }
+.card-custom::before { content: ''; background: conic-gradient(#fb6377, #ffdb66, #42c7a6, #558ffa, #b775eb, #fb6377); }
+.card-custom span { position: absolute; outline: 1.5px solid var(--focus); outline-offset: 2px; }
+.card-custom input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.card-custom:focus-within { outline: 2px solid var(--focus); }
+.card-settings input { margin: 0; accent-color: var(--focus); }
+.card-range { gap: 6px; font-size: 12px; }
+.card-range input { width: 76px; }
+.card-range output { min-width: 24px; color: var(--ink); font-variant-numeric: tabular-nums; }
 @media (pointer: coarse) {
-  .card-style-dock { --card-style-target: 36px; }
-  .card-color-favorite-toggle { min-height: 32px; }
+  .card-main-tools { --tool-size: clamp(36px, (100cqi - 56px) / 11, 44px); }
+  .card-colors button, .card-custom { width: 32px; }
+  .card-colors span, .card-custom::before { width: 20px; height: 20px; }
 }
-
-.card-more-styles { padding: 4px; }
-.card-more-style-button { background: var(--chrome); }
+.card-save-error { position: absolute; top: 62px; left: 10px; right: 10px; color: #962623; }

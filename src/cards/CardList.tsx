@@ -8,14 +8,13 @@ type CardListProps = {
   available: Card[]
   activeId: string
   onCreate: () => void
-  onStartPdfRegion: () => void
   onSelect: (id: string) => void
   onRename: (id: string, title: string) => void
   onClose: (cardId: string) => void
 }
 
 export default function CardList({
-  hasUnknownReferences, items, available, activeId, onCreate, onStartPdfRegion, onSelect, onRename, onClose,
+  hasUnknownReferences, items, available, activeId, onCreate, onSelect, onRename, onClose,
 }: CardListProps) {
   const [editingId, setEditingId] = useState<string | null>(null)
   const activeTab = useRef<HTMLDivElement>(null)
@@ -79,10 +78,6 @@ export default function CardList({
           </div>
         ))}
       </div>
-      <button type="button" className="tool-button" aria-label="插入 PDF 选区" title="插入 PDF 选区" disabled={!activeId}
-        onClick={onStartPdfRegion}>
-        <WorkspaceIcon name="insert" />
-      </button>
       {hasUnknownReferences && <small className="card-reference-status" role="status">部分 PDF 引用尚未确认。</small>}
     </header>
   )

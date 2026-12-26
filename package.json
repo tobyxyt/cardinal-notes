@@ -7,18 +7,22 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test:browser": "npm run build && node tests/workspace-persistence.cjs",
+    "test:browser": "npm run build -- --mode test && node tests/workspace-persistence.cjs",
     "predev": "node scripts/prepare-pdf-assets.mjs",
     "prebuild": "node scripts/prepare-pdf-assets.mjs"
   },
   "dependencies": {
     "@capacitor/core": "^8.6.2",
     "@capacitor/ios": "^8.6.2",
+    "@leafer-in/editor": "2.3.4",
+    "@leafer-in/resize": "2.3.4",
+    "@leafer-in/text-editor": "2.3.4",
     "@zip.js/zip.js": "2.25.0",
+    "leafer-ui": "2.3.4",
     "pdfjs-dist": "6.5.438",
+    "perfect-freehand": "1.2.2",
     "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "tldraw": "5.6.2"
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.6.2",
