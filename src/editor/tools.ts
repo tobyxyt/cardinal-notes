@@ -1,6 +1,6 @@
-import { goodNotesId } from './goodnotes/adapter.js'
+import { shapes, equalSides, limitRadius, type ShapeData } from './geometry.js'
 import type { DrawingTool, Draft, InkStyle, PointerSample } from './extensions.js'
-import type { ObjectData, Point } from './document.js'
+import type { Point } from './document.js'
 
 export function boxBetween(start: Point, end: Point, square = false) {
   const dx = end.x - start.x
@@ -17,16 +17,28 @@ function shape(type: string): DrawingTool {
   return {
     id: type, cursor: 'crosshair',
     begin(start, ctx) {
-      const style: ObjectData = ctx.outline ? { color: ctx.color, strokeWidth: ctx.brushSize } : { color: ctx.color }
+      const from = type === 'line' && ctx.snap ? ctx.snap(start) : undefined
       const draft = (end: PointerSample): Draft => {
-        const { transform, width, height } = boxBetween(start, end, end.shiftKey)
-        return { type, transform, data: { width, height, ...style } }
+        const style = { color: ctx.color, ...ctx.shapeStyle, strokeWidth: ctx.brushSize }
+        if (type === 'line') {
+          const origin = from?.point ?? start
+          const to = ctx.snap?.(end, origin)
+          const point = to?.point ?? end
+          const dx = point.x - origin.x, dy = point.y - origin.y
+          return { type, transform: origin, data: { ...style, dx, dy, bendX: 0, bendY: 0,
+            startLink: from?.link ?? null, endLink: to?.link ?? null } }
+        }
+        const { transform, width, height } = boxBetween(start, end, equalSides(type) || end.shiftKey)
+        const data: ShapeData = { ...style, width, height }
+        if (data.radius) data.radius = Math.min(data.radius, limitRadius(type, data))
+        return { type, transform, data }
       }
       return {
         move: samples => ctx.preview(draft(samples[samples.length - 1])),
         end: end => {
-          if (Math.hypot(end.x - start.x, end.y - start.y) >= 3) ctx.add(draft(end))
-          else ctx.add({ type, transform: start, data: { width: 110, height: 75, ...style } })
+          if (Math.hypot(end.x - start.x, end.y - start.y) * (ctx.zoom ?? 1) < 4) return
+          const next = draft(end)
+          if (type !== 'line' || next.data.dx || next.data.dy) ctx.add(next)
         },
       }
     },
@@ -39,77 +51,36 @@ function ink(mode: InkStyle['mode']): DrawingTool {
     begin(start, ctx) {
       const algorithm = ctx.inkAlgorithm
       const style: InkStyle = {
-        brush: ctx.brush, mode, color: ctx.color, size: mode === 'pen' ? ctx.brushSize : ctx.brushSize * 4,
-        opacity: mode === 'pen' ? 1 : 0.32,
+        mode, color: ctx.color, size: mode === 'pen' ? ctx.brushSize : ctx.brushSize * 4,
+        opacity: mode === 'pen' ? 1 : 0.45,
       }
-      if (algorithm.id === goodNotesId) {
-        style.zoom = ctx.zoom ?? 1
-        style.nib = ctx.nib ?? 'fountain'
-        if (mode === 'highlighter') style.opacity = 0.45
-        const local = (p: PointerSample) => ({...p, x:p.x-start.x, y:p.y-start.y})
-        const points = [local(start)]
-        const live = ctx.liveInk?.(style)
-        // Diagnostic observers also receive all builds. Normal drawing only
-        // converts to a retained Leafer object once, on release.
-        function preview(batch: PointerSample[]) {
-          if (live) {
-            live.append(batch)
-            algorithm.observePreview?.(points,style)
-          }
-          else ctx.preview({type:'ink', transform:start, data:{...algorithm.build(points,style,false),
-            color:style.color, opacity:style.opacity, algorithm:algorithm.id}})
+      style.zoom = ctx.zoom ?? 1
+      style.nib = ctx.nib ?? 'fountain'
+      const local = (p: PointerSample) => ({...p, x:p.x-start.x, y:p.y-start.y})
+      const points = [local(start)]
+      const live = ctx.liveInk?.(style)
+      // Diagnostic observers also receive all builds. Normal drawing only
+      // converts to a retained Leafer object once, on release.
+      function preview(batch: PointerSample[]) {
+        if (live) {
+          live.append(batch)
+          algorithm.observePreview?.(points,style)
         }
-        preview(points)
-        return {
-          move(batch) {
-            const next = batch.map(local)
-            points.push(...next)
-            preview(next)
-          },
-          end(up) {
-            points.push(local(up))
-            ctx.add({type:'ink',transform:start,data:{...algorithm.build(points,style,true),
-              color:style.color,opacity:style.opacity,algorithm:algorithm.id}})
-          }
-        }
+        else ctx.preview({type:'ink', transform:start, data:{...algorithm.build(points,style,false),
+          color:style.color, opacity:style.opacity, algorithm:algorithm.id}})
       }
-      const samples: PointerSample[] = []
-      const append = (sample: PointerSample) => {
-        const local = { ...sample, x: sample.x - start.x, y: sample.y - start.y }
-        const previous = samples.at(-1)
-        if (!previous || local.x !== previous.x || local.y !== previous.y || local.pressure !== previous.pressure) samples.push(local)
-      }
-      let preview: Draft | null = null
-      const draft = (complete: boolean): Draft | null => {
-        const geometry = algorithm.build(samples, style, complete)
-        return geometry.path
-          ? { type: 'ink', transform: start, data: { ...geometry, color: style.color, opacity: style.opacity, algorithm: algorithm.id } }
-          : null
-      }
-      append(start)
-      preview = draft(false)
-      ctx.preview(preview)
+      preview(points)
       return {
-        move: batch => {
-          batch.forEach(append)
-          preview = draft(false)
-          ctx.preview(preview)
+        move(batch) {
+          const next = batch.map(local)
+          points.push(...next)
+          preview(next)
         },
-        end: end => {
-          const count = samples.length
-          const last = samples[count - 1], previous = samples[count - 2]
-          const dx = end.x - start.x - last.x, dy = end.y - start.y - last.y
-          // Keep the final aligned flick but reject stray zero-pressure hooks.
-          const step = previous && Math.hypot(last.x - previous.x, last.y - previous.y)
-          const gap = Math.hypot(dx, dy)
-          if (end.pointerType !== 'pen' || end.pressure > 0 || !previous ||
-              (gap > 0.6 && gap <= Math.max(style.size, step * 2.5) &&
-               dx * (last.x - previous.x) + dy * (last.y - previous.y) > 0.65 * gap * step)) {
-            append({ ...end, pressure: end.pressure || last.pressure })
-          }
-          const object = algorithm.stablePreview && count === samples.length ? preview : draft(true)
-          if (object) ctx.add(object)
-        },
+        end(up) {
+          points.push(local(up))
+          ctx.add({type:'ink',transform:start,data:{...algorithm.build(points,style,true),
+            color:style.color,opacity:style.opacity,algorithm:algorithm.id}})
+        }
       }
     },
   }
@@ -136,14 +107,6 @@ const eraser: DrawingTool = {
   },
 }
 
-const text: DrawingTool = {
-  id: 'text', cursor: 'text',
-  begin(start, ctx) {
-    return {
-      move() {},
-      end: () => ctx.add({ type: 'text', transform: start, data: { text: '双击编辑文字', color: ctx.color, fontSize: ctx.brushSize } }),
-    }
-  },
-}
-
-export const builtInTools = [ink('pen'), ink('highlighter'), eraser, shape('rectangle'), shape('ellipse'), text]
+// The text tool opens a native input synchronously on tap.
+const text: DrawingTool = { id: 'text', cursor: 'text', begin() {} }
+export const builtInTools = [ink('pen'), ink('highlighter'), eraser, ...[...shapes, 'line'].map(shape), text]

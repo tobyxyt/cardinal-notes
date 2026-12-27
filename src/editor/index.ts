@@ -1,7 +1,6 @@
 export { createEditor, NoteEditor } from './editor.js'
 export type { EditorOptions, EditorSnapshot } from './editor.js'
 export type { Json, NoteDocument, NoteObject, ObjectData, Paper, Point, Transform } from './document.js'
-export type { Draft, DrawingTool, InkAlgorithm, BrushSettings, InkGeometry, InkStyle, ObjectDefinition, ObjectEditContext, PointerSample, ToolContext, ToolGesture } from './extensions.js'
+export type { Draft, DrawingTool, InkAlgorithm, InkGeometry, InkStyle, ObjectDefinition, ObjectEditContext, PointerSample, ToolContext, ToolGesture } from './extensions.js'
 export type { Viewport } from './input.js'
-export { perfectFreehand, defaultBrush } from './ink.js'
 export { goodNotesInk, goodNotesId } from './goodnotes/adapter.js'

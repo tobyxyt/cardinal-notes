@@ -64,6 +64,24 @@ async function waitEditor(page, key) {
   }, key ?? null)
 }
 
+// A navigation can cancel a pending IndexedDB transaction. Verify the actual
+// stored endpoint before testing reconstruction in a fresh editor.
+async function waitForLineSave(page, id) {
+  const surface = page.locator('.card-surface')
+  const expected = await surface.evaluate(({ noteEditor:e },id) => e.committedDocument.objects.find(o => o.id === id),id)
+  await expect.poll(() => surface.evaluate((host,id) => new Promise((resolve,reject) => {
+    const req = indexedDB.open('cardinal-notes:canvas')
+    req.onerror = () => reject(req.error)
+    req.onsuccess = () => {
+      const db = req.result
+      const get = db.transaction('objects').objectStore('objects').get([host.dataset.key,'line',id])
+      get.onsuccess = () => resolve(get.result)
+      get.onerror = () => reject(get.error)
+      db.close()
+    }
+  }),id)).toEqual(expected)
+}
+
 async function cardState(page) {
   return page.evaluate(() => {
     const dataset = localStorage.getItem('cardinal-notes:active-dataset')
@@ -800,7 +818,7 @@ async function verifyPaperTouch(browser, origin) {
     const surface = page.locator('.card-surface')
     const button = name => page.getByRole('button', { name, exact: true })
     const state = () => surface.evaluate(({ noteEditor: e }) => ({ ...e.getSnapshot(), shape: e.committedDocument.objects[0] }))
-    await button('纸张设置').tap()
+    await button('画布设置').tap()
     for (const [label, value] of [['点阵', 'dots'], ['横线', 'lines'], ['空白', 'blank'], ['网格', 'grid']]) {
       await button(label).tap()
       expect((await state()).paper.background).toBe(value)
@@ -841,27 +859,34 @@ async function verifyPaperTouch(browser, origin) {
     await drag(264, 260, 20, 20)
     expect((await state()).shape.transform.x).toBeCloseTo(140)
     await drag(364, 330, 40, 25)
-    expect((await state()).shape.transform.scaleX).toBeCloseTo(1.25)
+    expect((await state()).shape.transform.scaleX).toBe(1)
+    expect((await state()).shape.data.width).toBeCloseTo(200)
+    expect((await state()).shape.data.height).toBeCloseTo(125)
     const handle = await surface.evaluate(({ noteEditor: e }) => {
       const rect = e.app.editor.editBox.circle.getBounds('box', 'world')
       return [rect.x + rect.width / 2, rect.y + rect.height / 2]
     })
     await drag(...handle, 45, -16)
     expect(Math.abs((await state()).shape.transform.rotation)).toBeGreaterThan(5)
-    await button('恢复全部').tap()
-    expect((await state()).shape.transform).toMatchObject({ scaleX: 1, scaleY: 1, rotation: 0 })
-    expect((await state()).shape.transform.x).toBeCloseTo(160)
+    await button('旋转设置').tap()
+    await button('恢复旋转').tap()
+    await expect(button('恢复全部')).toHaveCount(0)
+    await expect(page.getByLabel('元素缩放')).toHaveCount(0)
+    await button('尺寸').tap()
+    for (const [label, value] of [['宽', '160'], ['高', '100']]) {
+      const field = page.getByLabel(label, { exact: true })
+      await field.fill(value)
+      await field.press('Enter')
+    }
     const original = (await state()).shape
-    const scaleField = page.getByLabel('元素缩放')
-    await scaleField.fill('150')
-    await scaleField.press('Enter')
-    expect((await state()).shape.transform.scaleY).toBeCloseTo(1.5)
+    expect(original.transform).toMatchObject({ scaleX: 1, scaleY: 1, rotation: 0 })
+    expect(original.data.width).toBe(160)
+    await button('旋转设置').tap()
     const angleField = page.getByLabel('元素旋转')
     await angleField.fill('90')
     await angleField.press('Enter')
     expect((await state()).shape.transform.rotation).toBeCloseTo(90)
     await button('恢复旋转').tap()
-    await button('恢复缩放').tap()
     expect((await state()).shape.transform.x).toBeCloseTo(original.transform.x)
     await touch('touchStart', [280, 280])
     await touch('touchMove', [300, 290])
@@ -874,7 +899,7 @@ async function verifyPaperTouch(browser, origin) {
     await waitEditor(page)
     expect((await state()).paper).toMatchObject({ x: -300, width: 1200, background: 'grid' })
     expect((await state()).shape).toEqual(original)
-    await button('纸张设置').tap()
+    await button('画布设置').tap()
     await button('收起留白').tap()
     const trimmed = (await state()).paper
     expect(trimmed.width).toBeCloseTo(240)
@@ -891,7 +916,7 @@ async function verifyPaperTouch(browser, origin) {
     })
     for (let i = 0; i < 4; i++) await page.touchscreen.tap(area.x + 150, area.y + 152)
     expect((await state()).selection).toEqual([text])
-    await expect(page.locator('.leafer-text-editor')).toHaveCount(0)
+    await expect(page.locator('.card-text-input')).toHaveCount(0)
     expect(await page.evaluate(() => getSelection().toString())).toBe('')
     for (const [type, dx, force] of [['mousePressed', 0, .3], ['mouseMoved', 40, .65], ['mouseReleased', 80, 0]]) {
       await cdp.send('Input.dispatchMouseEvent', { type, x: area.x + 120 + dx, y: area.y + 340,
@@ -899,8 +924,524 @@ async function verifyPaperTouch(browser, origin) {
     }
     expect((await state()).selection).toEqual([])
     expect((await state()).objectCount).toBe(3)
+    await button('文字').tap()
+    await page.touchscreen.tap(area.x + 150, area.y + 152)
+    await expect(page.locator('.card-text-input')).toBeFocused()
+    const caret = await page.evaluate(() => getSelection().anchorOffset)
+    expect(caret).toBeGreaterThan(0)
+    expect(caret).toBeLessThan(9)
+    const field = page.locator('.card-text-input')
+    await field.tap({position:{x:1,y:14}})
+    await expect.poll(() => page.evaluate(() => getSelection().anchorOffset)).toBe(0)
+    await field.tap({position:{x:55,y:14}})
+    await expect.poll(() => page.evaluate(() => getSelection().anchorOffset)).toBeGreaterThan(0)
+    await page.keyboard.press('Shift+ArrowLeft')
+    expect(await page.evaluate(() => getSelection().toString().length)).toBe(1)
+    await page.keyboard.insertText('中文')
+    await page.keyboard.press('Escape')
+    expect((await state()).objectCount).toBe(3)
     expect(errors).toEqual([])
     console.log('Paper backgrounds, expansion, touch select, pan, move, scale, rotate, reset and pinch passed.')
+  } finally { await context.close() }
+}
+
+async function verifyLineMarquee(browser, origin) {
+  const page = await browser.newPage({ viewport: { width:1480, height:950 } })
+  try {
+    await page.goto(origin)
+    await openGeneral(page)
+    await waitEditor(page)
+    const surface = page.locator('.card-surface')
+    const box = await surface.boundingBox()
+    const ids = await surface.evaluate(({noteEditor:e}) => {
+      e.setTool('select')
+      e.setViewport({ x:40,y:60,zoom:1 })
+      const line = (x,y,dx,dy,style={}) => e.addObject({ type:'line',transform:{x,y},
+        data:{color:'#242735',strokeWidth:3,dx,dy,bendX:0,bendY:0,...style} })
+      return [
+        line(100,160,240,0),
+        line(460,140,0,180),
+        line(100,400,240,0,{bendY:-90,pattern:'dashed',start:'dot',end:'arrow'}),
+        e.addObject({ type:'rectangle',transform:{x:420,y:390},data:{color:'#655ab0',width:90,height:70} }),
+      ]
+    })
+    const selection = () => surface.evaluate(({noteEditor:e}) => [...e.getSnapshot().selection])
+    async function marquee(x,y,u,v,expected) {
+      await page.mouse.click(box.x+70,box.y+120)
+      await page.mouse.move(box.x+x,box.y+y)
+      await page.mouse.down()
+      await page.mouse.move(box.x+u,box.y+v,{steps:18})
+      await page.mouse.up()
+      expect((await selection()).sort()).toEqual([...expected].sort())
+    }
+    await marquee(95,170,430,270,[ids[0]])
+    await marquee(550,425,450,155,[ids[1]])
+    await marquee(95,320,425,510,[ids[2]])
+    await expect(page.getByRole('button',{name:'弯曲控制点'})).toBeVisible()
+    // Clear the selected object's drag area before checking point picking.
+    await page.mouse.click(box.x+70,box.y+120)
+    expect(await selection()).toEqual([])
+    await page.mouse.click(box.x+235,box.y+442)
+    expect(await selection()).toEqual([])
+    await marquee(85,145,615,590,ids)
+    await page.keyboard.press('Delete')
+    expect(await surface.evaluate(({noteEditor:e}) => e.committedDocument.objects.length)).toBe(0)
+    await page.keyboard.press('Control+z')
+    await marquee(95,170,430,270,[ids[0]])
+    console.log('Marquee selection of horizontal, vertical and curved lines, mixed deletion and undo passed.')
+  } finally { await page.close() }
+}
+
+async function verifyInteractions(browser, origin) {
+  const page = await browser.newPage({ viewport: { width:1480, height:950 } })
+  try {
+    page.setDefaultTimeout(5000)
+    await page.goto(origin)
+    await openGeneral(page)
+    await waitEditor(page)
+    const surface = page.locator('.card-surface')
+    const button = name => page.getByRole('button',{name,exact:true})
+    const objects = () => surface.evaluate(({noteEditor:e}) => e.getDocument().objects)
+    const box = await surface.boundingBox()
+    const move = (x,y,steps=6) => page.mouse.move(box.x+x,box.y+y,{steps})
+    async function drag(x,y,u,v,release=true) {
+      await move(x,y)
+      await page.mouse.down()
+      await move(u,v)
+      if (release) await page.mouse.up()
+    }
+    const ids = await surface.evaluate(({noteEditor:e}) => {
+      e.setViewport({x:40,y:60,zoom:1})
+      const create = (type,x,y) => e.addObject({ type,transform:{x,y},data:{color:'#655ab0',width:160,height:120,strokeWidth:3} })
+      return [create('rectangle',80,240),create('rectangle',400,280),create('triangle',200,470)]
+    })
+    await button('线条').click()
+    await expect(surface.locator('.snap-ports span')).toHaveCount(25)
+    await move(280,300)
+    await expect(surface.locator('.snap-ports .near span')).toHaveCount(9)
+    // An unselected body starts a move, even if the pointer crosses a port.
+    await drag(466,370,497,333,false)
+    await expect(surface.locator('.snap-guides i')).not.toHaveCount(0)
+    await page.mouse.up()
+    expect(await objects()).toHaveLength(3)
+    expect((await objects())[1].transform).toMatchObject({x:431,y:240})
+    await expect(button('圆角控制点')).toHaveCount(0)
+    await drag(500,340,520,380)
+    expect((await objects())[1].transform).toMatchObject({x:451,y:280})
+    await drag(492,342,281,301)
+    const line = (await objects())[3]
+    expect(line).toMatchObject({ type:'line',transform:{x:451,y:280},data:{dx:-211,dy:-40} })
+    await button('撤销').click()
+    await button('画布设置').click()
+    await button('吸附').click()
+    await page.getByLabel('吸附点显示').selectOption('hidden')
+    await expect(surface.locator('.snap-ports')).toHaveCount(0)
+    await page.getByLabel('吸附点显示').selectOption('near')
+    await button('画布设置').click()
+    await move(280,300)
+    await expect(surface.locator('.snap-ports span:visible')).toHaveCount(9)
+    await page.keyboard.down('Alt')
+    await expect(surface.locator('.snap-ports')).toHaveCount(0)
+    await page.keyboard.up('Alt')
+    await button('选择').click()
+    await drag(518,366,309,328)
+    expect((await objects())[1].transform).toMatchObject({x:240,y:240})
+    await button('撤销').click()
+    const select = i => surface.evaluate(({noteEditor:e},id) => e.select([id]), ids[i])
+    await select(0)
+    const circle = () => surface.evaluate(({noteEditor:e}) => {
+      const r = e.app.editor.editBox.circle.getBounds('box','world')
+      return [r.x+r.width/2,r.y+r.height/2]
+    })
+    const [x,y] = await circle()
+    const turn = async degree => {
+      const rad = degree*Math.PI/180
+      await move(200-(y-360)*Math.sin(rad),360+(y-360)*Math.cos(rad),1)
+    }
+    const guides = surface.locator('.snap-guides i')
+    // Enter the 45° detent from both directions. The edge and object angles
+    // are tied, so floating point noise must not change which guides appear.
+    for (const entry of [43,44,46,47]) {
+      await move(x,y)
+      await page.mouse.down()
+      await turn(entry < 45 ? 35 : 55)
+      await page.waitForTimeout(70)
+      await turn(entry)
+      await expect(guides).toHaveCount(4)
+      await turn(49)
+      await expect(guides).toHaveCount(4)
+      const corners = await guides.evaluateAll(lines => lines.map(line => [
+        parseFloat(line.style.left),parseFloat(line.style.top),
+      ]))
+      expect(new Set(corners.map(p => p.join(','))).size).toBe(4)
+      for (const [gx,gy] of corners) expect(Math.hypot(gx-200,gy-360)).toBeCloseTo(100,1)
+      await page.mouse.up()
+      expect((await objects())[0].transform.rotation).toBeCloseTo(45,1)
+      await button('撤销').click()
+    }
+    await select(2)
+    const corner = () => surface.evaluate(({noteEditor:e}) => {
+      const r = e.app.editor.editBox.resizePoints[2].getBounds('box','world')
+      return [r.x+r.width/2,r.y+r.height/2]
+    })
+    const [cx,cy] = await corner()
+    await drag(cx,cy,cx+70,cy-5)
+    let d = (await objects())[2].data
+    expect(d.width).toBeGreaterThan(160)
+    expect(d.width/d.height).toBeCloseTo(4/3)
+    await button('尺寸').click()
+    const width = page.getByLabel('宽',{ exact:true })
+    await width.fill('200')
+    await width.press('Enter')
+    d = (await objects())[2].data
+    expect(d.height).toBeCloseTo(150)
+    await button('尺寸').click()
+    const vertex = async name => {
+      const b = await button('顶点 '+name).boundingBox()
+      return [b.x-box.x+b.width/2,b.y-box.y+b.height/2]
+    }
+    const [ax,ay] = await vertex('A'), [bx,by] = await vertex('B')
+    // With BC horizontal, A can snap to either the two diagonals or a
+    // vertical and a diagonal. Approach off target to exercise the snap.
+    const [baseRight] = await vertex('C')
+    const length = baseRight-bx
+    for (const [x,y] of [[bx+length/2,by-length/2],[bx,by-length]]) {
+      await drag(ax,ay,x+3,y+2,false)
+      await expect(guides).toHaveCount(2)
+      await page.mouse.up()
+      await expect(guides).toHaveCount(0)
+      const [px,py] = await vertex('A')
+      expect(px).toBeCloseTo(x,1)
+      expect(py).toBeCloseTo(y,1)
+      expect(await vertex('B')).toEqual([bx,by])
+      expect(await vertex('C')).toEqual([baseRight,by])
+      await button('撤销').click()
+      expect(await vertex('A')).toEqual([ax,ay])
+    }
+    await drag(ax,ay,bx+1,by-130)
+    expect((await vertex('A'))[0]).toBeCloseTo(bx,1)
+    await drag(...await vertex('A'),283,301)
+    expect((await vertex('A'))[0]).toBeCloseTo(280,1)
+    expect((await vertex('A'))[1]).toBeCloseTo(300,1)
+    // Align an oblique side, independent of the object's own rotation.
+    await surface.evaluate(({noteEditor:e},id) => {
+      const o = e.committedDocument.objects.find(item => item.id === id)
+      e.updateObject(id,{ transform:{x:240,y:280},data:{color:o.data.color,width:160,height:120} })
+    },ids[2])
+    const [rx,ry] = await circle()
+    const offset = Math.atan2(120,80)-Math.PI/4
+    await move(rx,ry)
+    await page.mouse.down()
+    await move(360+(ry-400)*Math.sin(offset),400+(ry-400)*Math.cos(offset))
+    await expect(guides).toHaveCount(1)
+    await page.mouse.up()
+    expect((await objects())[2].transform.rotation).toBeCloseTo(-offset*180/Math.PI,1)
+    await button('线条').click()
+    await drag(90,605,240,607)
+    expect((await objects()).at(-1).data.dy).toBeCloseTo(0)
+    await page.keyboard.down('Alt')
+    await drag(90,675,240,677)
+    await page.keyboard.up('Alt')
+    expect((await objects()).at(-1).data.dy).toBeCloseTo(2)
+    console.log('Line-tool routing, visible anchors, move alignment, triangle sizing, vertex and rotation snaps passed.')
+  } finally { await page.close() }
+}
+
+async function verifyConnections(browser, origin) {
+  const page = await browser.newPage({ viewport: { width:1480, height:950 }, acceptDownloads:true })
+  const errors = []
+  page.on('pageerror', e => errors.push(e.message))
+  try {
+    await page.goto(origin)
+    await openGeneral(page)
+    await waitEditor(page)
+    const surface = page.locator('.card-surface')
+    const button = name => page.getByRole('button', { name,exact:true })
+    const box = await surface.boundingBox()
+    const move = (x,y) => page.mouse.move(box.x+x, box.y+y, { steps:8 })
+    const drag = async (x,y,u,v,release = true) => {
+      await move(x,y)
+      await page.mouse.down()
+      await move(u,v)
+      if (release) await page.mouse.up()
+    }
+    const objects = () => surface.evaluate(({ noteEditor:e }) => e.getDocument().objects)
+    const last = async () => (await objects()).at(-1)
+    const [rect,triangle] = await surface.evaluate(({ noteEditor:e }) => {
+      e.setViewport({ x:40,y:60,zoom:1 })
+      const add = (type,x,y) => e.addObject({ type, transform:{ x,y },
+        data:{ color:'#242735', width:120, height:100, strokeWidth:6 } })
+      return [add('rectangle',80,240),add('triangle',420,240)]
+    })
+    await button('线条').click()
+    await drag(182,348,524,302)
+    expect(await last()).toMatchObject({ type:'line', transform:{x:140,y:290}, data:{ dx:340,dy:-50,startLink:null,endLink:null } })
+    await surface.evaluate(({noteEditor:e},id) => e.updateObject(id,{transform:{x:100}}),rect)
+    expect((await last()).transform.x).toBe(140)
+    await button('撤销').click()
+    await button('撤销').click()
+    await button('画布设置').click()
+    await button('吸附').click()
+    await page.getByLabel('保持连接').check()
+    await button('画布设置').click()
+    await button('线条').click()
+    await drag(244,351,521,297,false)
+    await expect(page.locator('.snap-hit')).toHaveCount(1)
+    await page.mouse.up()
+    await expect(page.locator('.snap-guides')).toHaveCount(0)
+    expect(await last()).toMatchObject({ transform:{ x:200,y:290 }, data:{ dx:280,dy:-50,
+      startLink:{ id:rect,key:'middle1' },endLink:{ id:triangle,key:'vertex0' } } })
+    await button('选择').click()
+    await surface.click({ position:{x:180,y:350} })
+    await drag(240,400,360,450,false)
+    // The retained object is unchanged until pointerup. Both axes must already
+    // show the six-pixel stroke during the non-uniform drag.
+    const widths = () => surface.evaluate(host => {
+      const c = host.querySelector('canvas')
+      const pixels = c.getContext('2d').getImageData(0,0,c.width,c.height).data
+      const count = (x,y,dx,dy) => Array.from({length:31},(_,i) =>
+        pixels[((y+i*dy)*c.width+x+i*dx)*4+3]).filter(a => a>128).length
+      return [count(105,350,1,0),count(180,285,0,1),count(345,415,1,0),count(230,435,0,1)]
+    })
+    await expect.poll(widths).toEqual([6,6,6,6])
+    expect((await objects())[0].data.width).toBe(120)
+    await page.mouse.up()
+    await expect.poll(widths).toEqual([6,6,6,6])
+    expect(await last()).toMatchObject({ transform:{x:320,y:315},data:{dx:160,dy:-75} })
+    await button('撤销').click()
+    expect((await last()).transform.x).toBe(200)
+    await button('重做').click()
+    await surface.click({ position:{x:520,y:350} })
+    const vertex = await button('顶点 A').boundingBox()
+    await drag(520,vertex.y+vertex.height/2-box.y,545,270)
+    expect((await last()).data.dx).toBeCloseTo(185)
+    await surface.evaluate(({noteEditor:e}) => e.transformSelection('angle',90))
+    const after = await button('顶点 A').boundingBox()
+    const line = await last()
+    expect(line.transform.x+line.data.dx).toBeCloseTo(after.x+after.width/2-box.x-40,1)
+    expect(line.transform.y+line.data.dy).toBeCloseTo(after.y+after.height/2-box.y-60,1)
+    const before = await objects()
+    await surface.evaluate(({noteEditor:e},id) => e.select([id]),line.id)
+    const endpoint = await button('线条终点').boundingBox()
+    await drag(endpoint.x+endpoint.width/2-box.x,endpoint.y+endpoint.height/2-box.y,240,376)
+    expect((await last()).data.endLink).toEqual({id:rect,key:'center0'})
+    await button('撤销').click()
+    expect(await objects()).toEqual(before)
+    await waitForLineSave(page,line.id)
+    await page.reload()
+    await waitEditor(page)
+    expect(await objects()).toEqual(before)
+    await button('画布设置').click()
+    await button('吸附').click()
+    await expect(page.getByLabel('保持连接')).toBeChecked()
+    await page.getByLabel('保持连接').uncheck()
+    await button('画布设置').click()
+    await surface.evaluate(({noteEditor:e},id) => e.removeObjects([id]),triangle)
+    expect((await last()).data.endLink).toBeNull()
+    expect((await last()).data.dx).toBe(line.data.dx)
+    await button('撤销').click()
+    expect(await objects()).toEqual(before)
+    await surface.evaluate(({noteEditor:e},id) => e.select([id]),line.id)
+    await button('断开连接').click()
+    expect((await last()).data).toMatchObject({ startLink:null,endLink:null })
+    await button('撤销').click()
+    const zip = path.join(scratch,'connections.zip')
+    await download(page,zip)
+    await restore(page,zip)
+    await waitEditor(page)
+    expect(await objects()).toEqual(before)
+    await surface.evaluate(({noteEditor:e},id) => e.updateObject(id,{transform:{x:90}}),rect)
+    expect((await last()).transform.x).toBeCloseTo(330)
+    expect(errors).toEqual([])
+    console.log('Position snapping, connected endpoints, live stroke width, undo, reload and ZIP passed.')
+  } finally { await page.close() }
+}
+
+async function verifyGeometry(browser, origin) {
+  const context = await browser.newContext({ viewport: { width: 1480, height: 950 }, acceptDownloads: true })
+  try {
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    await page.goto(origin)
+    await openGeneral(page)
+    await waitEditor(page)
+    const surface = page.locator('.card-surface')
+    const box = await surface.boundingBox()
+    const objects = () => surface.evaluate(({ noteEditor: e }) => e.getDocument().objects)
+    const last = async () => (await objects()).at(-1)
+    const button = name => page.getByRole('button', { name, exact: true })
+    const edit = async (label, value) => {
+      const field = page.getByLabel(label, { exact: true })
+      await field.fill(String(value))
+      await field.press('Enter')
+    }
+    const drag = async (x, y, dx, dy) => {
+      await page.mouse.move(box.x+x, box.y+y)
+      await page.mouse.down()
+      await page.mouse.move(box.x+x+dx, box.y+y+dy, { steps: 6 })
+      await page.mouse.up()
+    }
+    const control = async (name, dx, dy) => {
+      const b = await button(name).boundingBox()
+      await drag(b.x-box.x+b.width/2, b.y-box.y+b.height/2, dx, dy)
+    }
+    const shot = async name => {
+      if (process.env.PAPER_SCREENSHOTS) await page.locator('.card-editor').screenshot({ path: path.join(process.env.PAPER_SCREENSHOTS, name + '.png') })
+    }
+    const shapes = ['矩形', '正方形', '椭圆', '正圆', '三角形', '菱形', '平行四边形', '梯形']
+    for (const [i, name] of shapes.entries()) {
+      await button('图形').click()
+      if (i === 0) {
+        expect(await page.locator('.shape-picker').innerText()).toBe('')
+        await shot('icons')
+      }
+      await button(name).click()
+      if (i === 1) await edit('圆角', 7)
+      await drag(83 + 154*(i%4), 170 + 163*Math.floor(i/4), 104, 76)
+      const created = await last()
+      expect(created.data.width).toBe(104)
+      if (i === 1) expect(created.data.radius).toBe(7)
+      expect(created.data.height).toBe([1,3].includes(i) ? 104 : 76)
+      await expect(page.getByRole('group', { name: '对象属性' })).toBeVisible()
+      if (i === 0) {
+        await drag(187, 246, 18, 8)
+        expect((await last()).transform.scaleX).toBe(1)
+        expect((await last()).data.height).toBeCloseTo(84)
+        expect((await last()).data).toMatchObject({ width: 122, strokeWidth: 3.5 })
+        await button('填充').click()
+        await button('绿色').click()
+        await edit('填充不透明度', 35)
+        await button('描边').click()
+        await button('紫色').click()
+        await edit('描边不透明度', 85)
+        await button('线宽').click()
+        await edit('粗细', 4)
+        expect((await last()).data).toMatchObject({ fillAlpha: .35, strokeAlpha: .85, color: '#148775', strokeColor: '#655ab0', strokeWidth: 4 })
+        await button('线宽').click()
+        await control('圆角控制点', 22, 0)
+        expect((await last()).data.radius).toBeGreaterThan(0)
+        await button('撤销').click()
+        expect((await last()).data.radius).toBeUndefined()
+        await button('重做').click()
+        await surface.click({ position: { x: 550, y: 180 } })
+        await surface.click({ position: { x: 141, y: 210 } })
+        expect(await objects()).toHaveLength(1)
+        await button('圆角设置').click()
+        await expect(page.getByLabel('圆角', { exact: true })).toBeVisible()
+      } else if ([1,4,5].includes(i)) {
+        await button('圆角设置').click()
+        await edit('圆角', 10)
+        await button('圆角设置').click()
+        expect((await last()).data.radius).toBe(10)
+      }
+      if (i === 4) {
+        const pos = async name => {
+          const {x,y} = await button('顶点 ' + name).boundingBox()
+          return [x,y]
+        }
+        expect((await pos('B'))[1]).toBe((await pos('C'))[1])
+        for (const key of ['A','B','C']) {
+          const fixed = key === 'A' ? 'C' : 'A'
+          const before = await pos(fixed)
+          const moving = await pos(key)
+          await page.keyboard.down('Alt')
+          await control('顶点 ' + key, 10, 4)
+          await page.keyboard.up('Alt')
+          expect(await pos(fixed)).toEqual(before)
+          expect((await pos(key))[0]).toBeCloseTo(moving[0]+10)
+        }
+        await button('角度设置').click()
+        await button('等边').click()
+        await button('锁定角 B').click()
+        await edit('内角 A', 90)
+        expect(await page.getByLabel('内角 C').inputValue()).toBe('30')
+        await button('角度设置').click()
+      }
+      if (i === 7) {
+        await control('梯形左上顶点', 10, 0)
+        const left = (await last()).data.vertices[0]
+        await control('梯形右上顶点', 35, 0)
+        const d = (await last()).data
+        expect(d.vertices[0].x*d.width).toBeCloseTo(left.x*104)
+        expect(d.width).toBeGreaterThan(104)
+      }
+      if (i === 6) {
+        await control('顶点控制点', 10, 0)
+        expect((await last()).data.inset).toBeGreaterThan(.2)
+      }
+    }
+    await button('线条').click()
+    await drag(160, 530, 380, 50)
+    await button('线条样式').click()
+    await page.getByLabel('线形').selectOption('dashed')
+    await page.getByLabel('起点', { exact: true }).selectOption('dot')
+    await page.getByLabel('终点', { exact: true }).selectOption('arrow')
+    await button('线条样式').click()
+    await control('弯曲控制点', 0, -75)
+    expect((await last()).data).toMatchObject({ dy: 50, bendY: -75, start: 'dot', end: 'arrow', pattern: 'dashed' })
+    await control('线条终点', 36, 0)
+    expect((await last()).data.dx).toBe(416)
+    await shot('geometry')
+    await button('恢复直线').click()
+    expect((await last()).data.bendY).toBe(0)
+    await button('撤销').click()
+    await button('选择').click()
+    await surface.click({ position: { x: 100, y: 600 } })
+    await surface.click({ position: { x: 368, y: 480 } })
+    await expect(button('恢复直线')).toBeVisible()
+    const all = await objects()
+    const zip = path.join(scratch, 'new-geometry.zip')
+    await download(page, zip)
+    await restore(page, zip)
+    await waitEditor(page)
+    expect(await objects()).toEqual(all)
+    await button('文字').click()
+    await surface.click({ position: { x: 210, y: 630 } })
+    await page.keyboard.press('Escape')
+    expect(await objects()).toHaveLength(9)
+
+    // Compare both renderers at object scale, keeping viewport zoom at 100%.
+    await button('新建 Card').click()
+    await expect(cardButton(page, 2)).toHaveAttribute('aria-pressed', 'true')
+    await waitEditor(page, (await cardState(page)).items[1].persistenceKey)
+    for (const [tool, y] of [['荧光笔', 290], ['画笔', 510]]) {
+      await button(tool).click()
+      await page.getByRole('group', { name: '工具选项' }).locator('input[type=range]').press('End')
+      await page.mouse.move(box.x+280, box.y+y)
+      await page.mouse.down()
+      for (let i=1; i<=80; i++) await page.mouse.move(box.x+280+2*i, box.y+y+5*Math.sin(i/3))
+      await page.mouse.up()
+      await button('选择').click()
+      await surface.click({ position: { x: 280, y } })
+      await button('颜色').click()
+      await button('紫色').click()
+      await button('颜色').click()
+      await button('缩放设置').click()
+      await edit('元素缩放', 350)
+      expect((await last()).data.color).toBe('#655ab0')
+      expect((await last()).transform.scaleX).toBeCloseTo(3.5)
+      await surface.click({ position: { x: 590, y: 680 } })
+    }
+    await shot('ink-scale')
+    await expect.poll(() => surface.evaluate(host => {
+      const c = host.querySelector('canvas')
+      const pixels = c.getContext('2d').getImageData(0,0,c.width,c.height).data
+      // The interior of each wave must be contiguous down each column.
+      for (const y of [290,510]) for (let x=135; x<585; x++) {
+        let started = false, ended = false
+        for (let row=y-(y===290 ? 168 : 55); row<=y+(y===290 ? 168 : 55); row++) {
+          const covered = pixels[(row*c.width+x)*4+3] > 12
+          if (covered && ended) return false
+          if (covered) started = true
+          else if (started) ended = true
+        }
+        if (!started) return false
+      }
+      return true
+    })).toBe(true)
+    expect(errors).toEqual([])
+    console.log('Geometry handles, shape styling, line arrows, backup, ink recoloring and 350% object scale passed.')
   } finally { await context.close() }
 }
 
@@ -933,16 +1474,17 @@ async function verifyCardUi(browser, origin) {
     await tool('画笔').click()
     await expect(options.getByLabel('笔型')).toBeVisible()
     await expect(options.getByRole('button', { name: '墨黑' })).toHaveAttribute('aria-pressed', 'true')
-    await page.getByLabel('笔迹引擎').selectOption('perfect-freehand')
-    await expect(options.getByLabel('平滑')).toBeVisible()
+    await expect(page.getByLabel('笔迹引擎')).toHaveCount(0)
+    await page.getByLabel('笔型').selectOption('ballpoint')
     await draw(85, 240)
-    await tool('矩形').click()
+    await tool('图形').click()
+    await page.getByRole('button', { name: '矩形', exact: true }).click()
     await options.getByRole('button', { name: '描边' }).click()
     await options.getByRole('button', { name: '紫色' }).click()
     await draw(280, 140)
-    expect((await snapshot()).document.objects.at(-1).data).toMatchObject({ color: '#655ab0', strokeWidth: 3.5 })
+    expect((await snapshot()).document.objects.at(-1).data).toMatchObject({ strokeColor: '#655ab0', strokeWidth: 3.5 })
     await tool('撤销').click()
-    expect((await snapshot()).document.objects.map(o => o.data.algorithm)).toEqual(['goodnotes-ink-1.2', 'perfect-freehand'])
+    expect((await snapshot()).document.objects.map(o => o.data.nib)).toEqual(['fountain', 'ballpoint'])
     await tool('重做').click()
     await tool('选择').click()
     await expect(options).toHaveCount(0)
@@ -971,14 +1513,42 @@ async function verifyCardUi(browser, origin) {
     const cards = (await cardState(page)).items
     await waitEditor(page, cards[1].persistenceKey)
     expect((await snapshot()).document.objects).toEqual([])
-    await tool('椭圆').click()
+    await tool('图形').click()
+    await page.getByRole('button', { name: '椭圆', exact: true }).click()
     await draw(215, 260)
     await tool('文字').click()
     await options.getByLabel('字号').press('ArrowRight')
     await surface.click({ position: { x: 90, y: 120 } })
+    await expect(page.locator('.card-text-input')).toBeFocused()
+    await page.keyboard.insertText('Cardinal 笔记')
+    await page.keyboard.press('Escape')
+    await surface.click({ position: { x: 130, y: 132 } })
+    await expect(page.locator('.card-text-input')).toBeFocused()
+    const caret = () => page.evaluate(() => getSelection().anchorOffset)
+    const selection = () => page.evaluate(() => getSelection().toString())
+    const offset = await caret()
+    expect(offset).toBeGreaterThan(0)
+    const text = page.locator('.card-text-input')
+    await text.click({position:{x:1,y:13}})
+    expect(await caret()).toBe(0)
+    await page.keyboard.press('ArrowRight')
+    expect(await caret()).toBe(1)
+    await page.keyboard.press('Shift+ArrowRight')
+    expect(await selection()).toBe('a')
+    const bounds = await text.boundingBox()
+    await page.mouse.move(bounds.x+1,bounds.y+13)
+    await page.mouse.down()
+    await page.mouse.move(bounds.x+60,bounds.y+13,{ steps:8 })
+    await page.mouse.up()
+    expect(await selection()).toMatch(/^Car/)
+    await text.dblclick({position:{x:44,y:13}})
+    expect((await selection()).trim()).toBe('Cardinal')
+    await page.keyboard.press('Control+a')
+    expect(await selection()).toBe('Cardinal 笔记')
+    await page.keyboard.press('Escape')
     await tool('选择').click()
     await surface.dblclick({ position: { x: 130, y: 132 } })
-    await page.locator('.leafer-text-editor').fill('Cardinal 笔记')
+    await expect(page.locator('.card-text-input')).toBeFocused()
     await page.keyboard.press('Escape')
     const second = await snapshot()
     expect(second.document.objects.at(-1).data).toMatchObject({ text: 'Cardinal 笔记', fontSize: 25 })
@@ -1037,7 +1607,7 @@ async function verifyCardUi(browser, origin) {
     await page.setViewportSize({ width: 740, height: 680 })
     await expect.poll(() => page.locator('.card-tool-bar').evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth))).toBe(true)
     expect(errors).toEqual([])
-    console.log('Both ink engines, shapes, history, independent Card documents and views passed switching, reload and ZIP restore.')
+    console.log('Pen presets, shapes, history, independent Card documents and views passed switching, reload and ZIP restore.')
   } finally { await context.close() }
 }
 
@@ -1183,7 +1753,15 @@ async function verifyPdfViewer(browser, origin) {
     await button('调整选区').click()
     const outline = page.locator('.pdf-region-outline')
     await expect(outline.locator('i')).toHaveCount(8)
-    const oldBox = await outline.boundingBox()
+    // Opening the crop tools resizes the viewer. Wait across its deferred
+    // page-fit update before aiming at the corner in screen coordinates.
+    let oldBox
+    await expect.poll(async () => {
+      const current = await outline.boundingBox()
+      const stable = current && oldBox && ['x','y','width','height'].every(k => current[k] === oldBox[k])
+      oldBox = current
+      return !!stable
+    }, { ...timeout, intervals:[160] }).toBe(true)
     await page.mouse.move(oldBox.x, oldBox.y)
     await page.mouse.down()
     await page.mouse.move(oldBox.x - 26, oldBox.y - 20, { steps: 4 })
@@ -1367,6 +1945,10 @@ async function run() {
     console.log('Inactive references work; valid indexes skip reads, and missing or malformed indexes rebuild after errors.')
     await verifyCardUi(browser, origin)
     await verifyPaperTouch(browser, origin)
+    await verifyLineMarquee(browser, origin)
+    await verifyInteractions(browser, origin)
+    await verifyConnections(browser, origin)
+    await verifyGeometry(browser, origin)
     await verifyIosSafeArea(browser, origin)
     await verifyLayout(page, browser, origin)
     await verifyNavigation(page, browser, origin)
@@ -1387,7 +1969,24 @@ async function run() {
       editor.updateObject(region.id, { data: { ...region.data, xMin: 405, xMax: 470 } })
     })
     await expect.poll(positions, timeout).not.toBe(oldPositions)
-    await peer.evaluate(() => document.querySelector('.card-surface').noteEditor.removeObjects(['peer-a']))
+    const pdfLine = await peer.evaluate(() => {
+      const editor = document.querySelector('.card-surface').noteEditor
+      return editor.addObject({ type:'line', transform:{x:112.5,y:107.5}, data:{
+        color:'#655ab0',dx:100,dy:50,bendX:0,bendY:0,startLink:{id:'peer-a',key:'center0'} } })
+    })
+    await waitForLineSave(peer,pdfLine)
+    await peer.reload()
+    await waitEditor(peer, first.persistenceKey)
+    const linkedPosition = await peer.evaluate(id => {
+      const editor = document.querySelector('.card-surface').noteEditor
+      const line = () => editor.committedDocument.objects.find(o => o.id === id)
+      const before = line().transform.x
+      editor.updateObject('peer-a',{ transform:{x:125} })
+      const moved = line().transform.x
+      editor.removeObjects([id,'peer-a'])
+      return [before,moved]
+    },pdfLine)
+    expect(linkedPosition).toEqual([112.5,157.5])
     await expect(marker(page)).toHaveCount(2, timeout)
     await putShapes(peer, pdfIds['Alpha.pdf'], [{ id: 'crash-a', regionX: 335, index: 'a4' }])
     await expect(marker(page)).toHaveCount(3, timeout)

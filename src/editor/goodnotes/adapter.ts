@@ -20,7 +20,7 @@ function raw(p:PointerSample,zoom:number): StrokePoint {
 type StrokeData = { pencil:number[][]; zoom:number; nib:keyof typeof presets; size:number; complete:boolean }
 export function validPencil(data:Record<string,unknown>): data is StrokeData {
   return typeof data.nib==='string' && Object.hasOwn(presets,data.nib) &&
-    typeof data.zoom==='number' && data.zoom>=0.1 && data.zoom<=8 &&
+    typeof data.zoom==='number' && data.zoom>=0.01 && data.zoom<=8 &&
     typeof data.size==='number' && data.size>0 && data.size<=320 &&
     typeof data.complete==='boolean' && Array.isArray(data.pencil) && data.pencil.length>0 &&
     data.pencil.every(row=>Array.isArray(row) && row.length===6 && row.every(n=>Number.isFinite(n) && Math.abs(n)<1e15)
@@ -67,16 +67,51 @@ export const goodNotesInk:InkAlgorithm = {
   }
 }
 
+// Paint overlapping segments opaquely into a reusable screen-space mask.
+// Composite the whole stroke once. No oversized self-intersecting stroked path,
+// and no extra opacity at a tight turn. Bound allocation even at 800% zoom.
+let markerLayer: HTMLCanvasElement | undefined
+function paintMarker(c: CanvasRenderingContext2D, node: IUI, draw: (ctx: CanvasRenderingContext2D) => void) {
+  const matrix = c.getTransform()
+  const b = node.getBounds('stroke', 'inner')
+  const corners = [b.x, b.x + b.width].flatMap(x => [b.y, b.y + b.height].map(y => matrix.transformPoint({ x, y })))
+  const left = Math.max(0, Math.floor(Math.min(...corners.map(p => p.x))) - 2)
+  const top = Math.max(0, Math.floor(Math.min(...corners.map(p => p.y))) - 2)
+  const right = Math.min(c.canvas.width, Math.ceil(Math.max(...corners.map(p => p.x))) + 2)
+  const bottom = Math.min(c.canvas.height, Math.ceil(Math.max(...corners.map(p => p.y))) + 2)
+  if (right <= left || bottom <= top) return
+  const buffer = markerLayer ??= document.createElement('canvas')
+  const edge = 1536
+  if (buffer.width < Math.min(edge, right-left)) buffer.width = Math.min(edge, Math.ceil((right-left)/256)*256)
+  if (buffer.height < Math.min(edge, bottom-top)) buffer.height = Math.min(edge, Math.ceil((bottom-top)/256)*256)
+  const mask = buffer.getContext('2d')!
+  c.save()
+  c.resetTransform()
+  for (let x = left; x < right; x += edge) for (let y = top; y < bottom; y += edge) {
+    const w = Math.min(edge, right-x), h = Math.min(edge, bottom-y)
+    mask.resetTransform()
+    mask.clearRect(0, 0, w, h)
+    mask.setTransform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e-x, matrix.f-y)
+    draw(mask)
+    c.drawImage(buffer, 0, 0, w, h, x, y, w, h)
+  }
+  c.restore()
+}
+
 export function paintPencil(node:IUI,data:StrokeData & {color:string}) {
   const {engine,up,o}=prepare(data,data.color)
   // Leafer installs the world/DPR transform before __draw. Undo the zoom
   // used for physical filtering exactly once, including on imported strokes.
   node.__draw = canvas => {
     const c=canvas.context as unknown as CanvasRenderingContext2D
-    c.save()
-    c.scale(1/data.zoom,1/data.zoom)
-    engine.paint(c,o,up)
-    c.restore()
+    function draw(ctx: CanvasRenderingContext2D) {
+      ctx.save()
+      ctx.scale(1/data.zoom, 1/data.zoom)
+      engine.paint(ctx, o, up)
+      ctx.restore()
+    }
+    if (data.nib === 'highlighter') paintMarker(c, node, draw)
+    else draw(c)
   }
 }
 

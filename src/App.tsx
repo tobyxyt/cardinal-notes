@@ -115,7 +115,7 @@ export default function App() {
         </nav>
         {page === 'editor' && (
           <WorkspaceMenu active={active} items={sessions.items} disabled={busy || importingPdf}
-            onSelect={selectWorkspace} onClear={clearWorkspace} onError={setOperationError} />
+            onSelect={selectWorkspace} onClear={clearWorkspace} />
         )}
         <BackupControls
           disabled={importingPdf}

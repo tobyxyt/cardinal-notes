@@ -1,19 +1,21 @@
+import { SnapOverlay } from './snapOverlay.js'
+import { moveSnap, rotationSnap, vertexAngle, type Guide } from './transformSnap.js'
+import { linked, readSnapping, saveSnapping, snapGesture, snapRadius, resolveLinks, type SnapSettings } from './snapping.js'
 import { anchored, handleDrag, hitHandle } from './touchTransform.js'
 import { clamp, include } from './paper.js'
 import { InkTiles } from './inkTiles.js'
-import {goodNotesInk,goodNotesId,PencilLayer} from './goodnotes/adapter.js'
+import { goodNotesInk, PencilLayer } from './goodnotes/adapter.js'
 import { App, Group, Rect, RenderEvent } from 'leafer-ui'
 import type { IUI } from 'leafer-ui'
-import { EditorEvent, EditorMoveEvent, EditorRotateEvent, EditorScaleEvent, EditorSkewEvent, InnerEditorEvent } from '@leafer-in/editor'
-import '@leafer-in/text-editor'
+import { EditorEvent, EditorMoveEvent, EditorRotateEvent, EditorScaleEvent, EditorSkewEvent } from '@leafer-in/editor'
+import { openText } from './textInput.js'
+import { geometryObjects, shapes, isGeometry, lockAspect, bakeSize, vertices, local, world, type ShapeData } from './geometry.js'
 import { emptyDocument, History, identity, number, parseDocument, validObject, validPaper, validTransform } from './document.js'
 import type { NoteDocument, NoteObject, ObjectData, Paper, Point, Transform } from './document.js'
 import type { DrawingTool, Draft, InkAlgorithm, ObjectDefinition, PointerSample, ToolGesture } from './extensions.js'
 import { attachInput, zoomAt } from './input.js'
 import type { FingerDrag, Viewport } from './input.js'
-import { defaultBrush, perfectFreehand } from './ink.js'
-import type { BrushSettings } from './extensions.js'
-import { ellipse, imageObject, inkObject, rectangle, textObject } from './objects.js'
+import { imageObject, inkObject, textObject, type TextData } from './objects.js'
 import { builtInTools } from './tools.js'
 
 export interface EditorOptions { document?: NoteDocument; tool?: string; infinite?: boolean; externalPaper?: boolean; selectionColor?: string }
@@ -21,12 +23,11 @@ export interface EditorSnapshot {
   readonly tool: string
   readonly color: string
   readonly brushSize: number
-  readonly outline: boolean
+  readonly shapeStyle: ObjectData
+  readonly snapping: SnapSettings
+  readonly transforming: boolean
   readonly inkOnly: boolean
-  readonly brush: Readonly<BrushSettings>
-  readonly lockRatio: boolean
   readonly twoFingerPan: boolean
-  readonly algorithm: string
   readonly nib: 'fountain' | 'ballpoint' | 'brush'
   readonly selection: readonly string[]
   readonly paper: Readonly<Paper>
@@ -64,7 +65,6 @@ export class NoteEditor {
   private input: ReturnType<typeof attachInput>
   private definitions = new Map<string, ObjectDefinition>()
   private tools = new Map(builtInTools.map(tool => [tool.id, tool]))
-  private algorithms = new Map<string, InkAlgorithm>([[perfectFreehand.id, perfectFreehand],[goodNotesId,goodNotesInk]])
   private nodes = new Map<string, Mounted>()
   private ids = new WeakMap<IUI, string>()
   private listeners = new Set<() => void>()
@@ -78,12 +78,23 @@ export class NoteEditor {
     ['highlighter', { color: '#ffc83d', size: 5 }],
     ['text', { color: '#242735', size: 24 }],
   ])
-  private outline = false
+  private snapping = readSnapping()
+  private overlay: SnapOverlay
+  private bypassSnap = false
+  private pointerType = 'mouse'
+  private moveMagnet?: ReturnType<typeof moveSnap>
+  private angleMagnet?: ReturnType<typeof rotationSnap>
+  private hasLinks = false
+  private previewedLinks = new Set<string>()
+  private resizePreviews = new Map<IUI, { shape: IUI; opacity: IUI['opacity'] }>()
+  private shapeStyles = new Map<string, ObjectData>()
+  private textInput?: ReturnType<typeof openText>
+  private press?: Point
+  private lastTap?: { id: string; time: number }
+  private transforming = false
   private inkOnly = false
   private nib: EditorSnapshot['nib']='fountain'
   private pencil: PencilLayer
-  private algorithm = perfectFreehand.id
-  private brush = defaultBrush
   private twoFingerPan = false
   private touchSelection = false
   private finite: boolean
@@ -95,11 +106,11 @@ export class NoteEditor {
   private observer?: EditorObserver
 
   constructor(private host: HTMLElement, options: EditorOptions = {}) {
+    this.overlay = new SnapOverlay(host)
     this.finite = !options.infinite
     this.pencil=new PencilLayer(host)
     this.history = new History(options.document ? parseDocument(options.document) : emptyDocument())
-    this.registerObject(rectangle)
-    this.registerObject(ellipse)
+    for (const shape of geometryObjects) this.registerObject(shape as ObjectDefinition)
     this.registerObject(inkObject)
     this.registerObject(textObject)
     this.registerObject(imageObject)
@@ -122,7 +133,20 @@ export class NoteEditor {
       keyEvent: false,
       pointer: { type: 'pointer', touch: false, preventDefaultMenu: true },
       editor: {
-        editSize: 'scale', keyEvent: false, skewable: false, rotateGap: 90, lockRatio: true,
+        editSize: 'scale', keyEvent: false, skewable: false, rotateGap: 0, lockRatio: true,
+        beforeMove: ({ target,x,y }) => {
+          const object = this.getNodeObject(target)
+          if (!object) return
+          const left = target.x ?? 0, top = target.y ?? 0
+          const result = this.snapMove(object,{ x:left+x,y:top+y })
+          return { x:result.x-left,y:result.y-top }
+        },
+        beforeRotate: ({ target,rotation }) => {
+          const object = this.getNodeObject(target)
+          if (!object) return
+          const start = target.rotation ?? 0
+          return this.snapRotation(object,start+rotation)-start
+        },
         rotatePoint: { width: 10, height: 10, cornerRadius: 5 },
         circleMargin: 28,
         stroke: options.selectionColor ?? '#655ab0',
@@ -137,7 +161,8 @@ export class NoteEditor {
             } })
             return false
           }
-          return !!definition?.readEditedData
+          if (object?.type === 'text') this.startText(this.press, object)
+          return false
         },
       },
     })
@@ -152,27 +177,34 @@ export class NoteEditor {
         const id = this.ids.get(node)
         if (id) this.dirty.add(id)
       }
-    })
-    this.app.editor.on(InnerEditorEvent.CLOSE, (event: InnerEditorEvent) => {
-      const current = this.getNodeObject(event.editTarget)
-      const read = this.nodes.get(this.ids.get(event.editTarget) ?? '')?.definition?.readEditedData
-      if (current && read) {
-        const data = read(event.editTarget, structuredClone(current.data))
-        if (JSON.stringify(data) !== JSON.stringify(current.data)) {
-          // Keep the text node mounted while the plugin finishes closing its inner editor.
-          this.replaceObject(current.id, { data }, event.editTarget)
-        }
-      }
+      this.setTransforming(true)
+      this.previewResize()
+      this.previewConnections()
     })
     this.reconcile()
+    // External objects (PDF regions) still have placeholder bounds at this point.
+    this.hasLinks = this.history.current.objects.some(linked)
     this.input = attachInput(host, {
       getViewport: () => this.viewport,
       tap: point => this.tap(point),
-      fingerDrag: point => this.fingerDrag(point),
-      clearTouchSelection: () => {
-        if (this.touchSelection) this.clearTouchSelection()
+      hover: point => this.overlay.hover(point),
+      bypass: value => {
+        if (this.bypassSnap === value) return
+        this.bypassSnap = value
+        this.clearGuides()
+        this.updatePorts()
       },
-      liveInk: () => this.algorithm===goodNotesId && (this.tool==='pen'||this.tool==='highlighter'),
+      fingerDrag: point => {
+        this.pointerType = 'touch'
+        return this.fingerDrag(point)
+      },
+      preparePointer: (point,type) => {
+        this.pointerType = type
+        this.press = point
+        this.textInput?.close()
+        if (this.touchSelection && !isGeometry(this.tool)) this.clearTouchSelection()
+      },
+      liveInk: () => (this.tool==='pen'||this.tool==='highlighter'),
       twoFingerPan: () => this.twoFingerPan,
       setViewport: (view, cursor) => this.setViewport(view, cursor),
       pointerMode: pan => pan || this.tool === 'pan' ? 'pan' : this.tool === 'select' ? 'select'
@@ -219,6 +251,7 @@ export class NoteEditor {
 
   complete() {
     this.input.complete()
+    this.textInput?.close()
     this.app.editor.closeInnerEditor()
   }
 
@@ -247,6 +280,7 @@ export class NoteEditor {
       this.select([])
       for (const object of objects) this.removeNode(object.id)
       this.reconcile()
+      this.followConnections()
       this.publish()
     }
   }
@@ -256,13 +290,9 @@ export class NoteEditor {
     this.tools.set(tool.id, tool)
   }
 
-  registerInkAlgorithm(algorithm: InkAlgorithm) {
-    if (!algorithm.id || this.algorithms.has(algorithm.id)) throw new Error('Duplicate or empty algorithm ID.')
-    this.algorithms.set(algorithm.id, algorithm)
-  }
-
   setTool(id: string) {
     if (id !== 'select' && id !== 'pan' && !this.tools.has(id)) throw new Error('Unknown tool: ' + id)
+    this.textInput?.close()
     if (id !== this.tool) {
       this.finishInput()
       this.app.editor.hoverTarget = undefined
@@ -273,6 +303,7 @@ export class NoteEditor {
       this.tool = id
     }
     this.touchSelection = false
+    this.app.editor.config.resizeable = this.app.editor.config.rotateable = id !== 'line'
     const selecting = id === 'select'
     if (!selecting) this.app.editor.cancel()
     this.app.editor.visible = selecting
@@ -288,16 +319,151 @@ export class NoteEditor {
     this.publish()
   }
 
-  setInkAlgorithm(id: string) {
-    if (!this.algorithms.has(id)) throw new Error('Unknown ink algorithm: ' + id)
-    this.finishInput()
-    this.algorithm = id
+  private get shapeStyle(): ObjectData {
+    return this.shapeStyles.get(this.tool) ?? (this.tool === 'line'
+      ? { start: 'none', end: 'none', pattern: 'solid' }
+      : { fill: false, outline: true })
+  }
+
+  setShapeStyle(patch: ObjectData) {
+    this.shapeStyles.set(this.tool, { ...this.shapeStyle, ...patch })
     this.publish()
   }
 
-  setOutline(enabled: boolean) {
-    this.outline = enabled
+  setSnapping(patch: Partial<SnapSettings>) {
+    this.snapping = { ...this.snapping, ...patch }
+    saveSnapping(this.snapping)
     this.publish()
+  }
+
+  private nodeBounds = (id: string) => this.nodes.get(id)?.node.boxBounds
+
+  private updatePorts() {
+    this.overlay.update(this.history.current,this.nodeBounds,this.snapping,this.viewport,
+      this.tool === 'line' && !this.bypassSnap && !this.transforming)
+  }
+
+  private showGuides = (guides: Guide[], hit?: Point) => this.overlay.show(this.viewport,guides,hit)
+
+  private snapMove(object: NoteObject, point: Point) {
+    if (this.bypassSnap) return point
+    this.moveMagnet ??= moveSnap(object,this.history.current.objects,this.nodeBounds,
+      id => this.nodes.get(id)?.node.getBounds('box','local'),this.snapping,this.pointerType,this.viewport.zoom,this.showGuides)
+    return this.moveMagnet?.(point) ?? point
+  }
+
+  private snapRotation(object: NoteObject, angle: number) {
+    if (this.bypassSnap) return angle
+    this.angleMagnet ??= rotationSnap(object,this.nodeBounds(object.id)!,this.snapping,this.showGuides)
+    return this.angleMagnet(angle)
+  }
+
+  beginSnap(pointer: string, exclude = '') {
+    this.app.tree.updateLayout()
+    const snap = snapGesture(this.history.current.objects, this.nodeBounds, this.snapping, this.viewport, pointer, exclude,
+      (points, hit, angle) => this.overlay.show(this.viewport,hit && angle !== undefined ? [{at:hit,angle}] : [],
+        hit,this.snapping.display === 'hidden' ? [] : points))
+    return (p: Point, origin?: Point) => this.bypassSnap ? { point:p,link:null } : snap(p,origin)
+  }
+
+  beginVertexSnap(object: NoteObject, index: number, pointer: string) {
+    const points = vertices(object.type,object.data as ShapeData)
+    const triangle = object.type === 'triangle'
+    const t = object.transform
+    const origins = triangle ? points.filter((_,i) => i !== index) : [points[3-index]]
+    const angle = vertexAngle(origins.map(p => world(t,p)),this.snapping,this.showGuides,
+      snapRadius(this.snapping,pointer,this.viewport.zoom),triangle ? undefined : t)
+    const snap = this.beginSnap(pointer,object.id)
+    return (point: Point) => {
+      this.clearGuides()
+      if (this.bypassSnap) return point
+      // Only the sloping side can turn. Its upper vertex stays on the top base.
+      if (!triangle) point = world(t,{ x:local(t,point).x,y:0 })
+      if (this.snapping.geometry) {
+        const match = snap(point)
+        if (match.point !== point) {
+          if (triangle || Math.abs(local(t,match.point).y) < 1e-6) return match.point
+          this.clearGuides()
+        }
+      }
+      return angle(point)
+    }
+  }
+
+  clearGuides() { this.overlay.clear() }
+
+  // Leafer needs the original scaled node for its drag math. Paint a sibling
+  // with the final dimensions so even a one-axis resize keeps a uniform stroke.
+  private previewResize() {
+    for (const id of this.dirty) {
+      const entry = this.nodes.get(id)
+      if (!entry || !shapes.includes(entry.object.type)) continue
+      const { node, object, definition } = entry
+      const transform = transformFrom(node)
+      if (!validTransform(transform)) continue
+      let preview = this.resizePreviews.get(node)
+      if (!preview && transform.scaleX === object.transform.scaleX && transform.scaleY === object.transform.scaleY) continue
+      const next = bakeSize({ ...object, transform })
+      if (!preview) {
+        const shape = this.createNode(next, definition, true)
+        preview = { shape, opacity: node.opacity }
+        this.resizePreviews.set(node, preview)
+        this.content.addAt(shape, this.content.children.indexOf(node)+1)
+        node.opacity = 0
+      } else {
+        definition?.update?.(preview.shape,next)
+        preview.shape.set(next.transform)
+      }
+    }
+  }
+
+  private clearResizePreviews() {
+    for (const [node, { shape, opacity }] of this.resizePreviews) {
+      node.opacity = opacity
+      shape.destroy()
+    }
+    this.resizePreviews.clear()
+  }
+
+  // Keep the document immutable during drag. The committed pass below folds
+  // all affected lines into the same undo entry as the edited target.
+  private previewConnections(preview?: NoteObject) {
+    if (!this.hasLinks) return
+    const objects = this.history.current.objects.map(o => {
+      if (preview?.id === o.id) return preview
+      const node = this.dirty.has(o.id) && this.nodes.get(o.id)?.node
+      return node ? { ...o, transform: transformFrom(node) } : o
+    })
+    const updated = new Set<string>()
+    for (const [id, line] of resolveLinks(objects, this.nodeBounds)) {
+      if (preview?.id === id || this.dirty.has(id)) continue
+      const entry = this.nodes.get(id)!
+      if (line === entry.object && !this.previewedLinks.has(id)) continue
+      if (line !== entry.object) updated.add(id)
+      entry.definition?.update?.(entry.node, line)
+      entry.node.set(line.transform)
+    }
+    this.previewedLinks = updated
+  }
+
+  private followConnections() {
+    this.previewedLinks.clear()
+    const doc = this.history.current
+    this.hasLinks = doc.objects.some(linked)
+    if (!this.hasLinks) return
+    this.app.tree.updateLayout()
+    const resolved = resolveLinks(doc.objects, this.nodeBounds)
+    let changed = false
+    const objects = doc.objects.map(o => {
+      const line = resolved.get(o.id)
+      if (!line || line === o) return o
+      changed = true
+      return line
+    })
+    if (changed) {
+      this.history.current = { ...doc, objects }
+      this.reconcile()
+    }
   }
 
   setInkOnly(enabled: boolean) {
@@ -310,17 +476,9 @@ export class NoteEditor {
     this.publish()
   }
 
-  setBrush(next: { color?: string; size?: number } & Partial<BrushSettings>) {
+  setBrush(next: { color?: string; size?: number }) {
     if (next.color !== undefined && !/^#[\da-f]{6}$/i.test(next.color)) throw new Error('Expected a six-digit hex color.')
-    if (next.size !== undefined && (!number(next.size) || next.size < 1 || next.size > 80)) throw new Error('Brush size must be from 1 to 80.')
-    const brush = { ...this.brush }
-    for (const key of Object.keys(defaultBrush) as (keyof BrushSettings)[]) {
-      const value = next[key]
-      if (value === undefined) continue
-      if (!number(value) || value < 0 || value > 1) throw new Error(key + ' must be between 0 and 1.')
-      brush[key] = value
-    }
-    this.brush = Object.freeze(brush)
+    if (next.size !== undefined && (!number(next.size) || next.size < .5 || next.size > 80)) throw new Error('Brush size must be from 0.5 to 80.')
     this.color = next.color ?? this.color
     this.brushSize = next.size ?? this.brushSize
     this.publish()
@@ -372,38 +530,84 @@ export class NoteEditor {
     } finally { this.content.hitChildren = previous }
   }
 
-  private tap(point: Point) {
+  private choose(hit?: IUI) {
     const editor = this.app.editor
-    editor.closeInnerEditor()
     editor.hoverTarget = undefined
-    const hit = this.touchHit(point)
     if (!hit?.editable) return this.clearTouchSelection()
     this.touchSelection = this.tool !== 'select'
     editor.visible = true
     editor.select(hit)
   }
 
+  private tap(point: Point) {
+    this.textInput?.close()
+    const hit = this.touchHit(point)
+    const object = hit && this.getNodeObject(hit)
+    const time = performance.now()
+    const repeat = this.lastTap && this.lastTap.id === object?.id && time - this.lastTap.time < 400
+    this.lastTap = object ? { id: object.id, time } : undefined
+    if (this.tool === 'text' || this.tool === 'select' && repeat && object?.type === 'text') {
+      this.startText(point, object?.type === 'text' ? object : undefined)
+    } else this.choose(hit)
+  }
+
+  private startText(point?: Point, object?: NoteObject) {
+    this.textInput?.close()
+    const { x, y, zoom } = this.viewport
+    const transform = object?.transform ?? { ...identity, x: (point!.x-x)/zoom, y: (point!.y-y)/zoom }
+    const p = this.history.current.paper
+    if (!object && this.finite && (transform.x < p.x || transform.y < p.y || transform.x > p.x+p.width || transform.y > p.y+p.height)) return
+    const data: TextData = object ? object.data as TextData : { text: '', fontSize: this.brushSize, color: this.color }
+    const entry = object && this.nodes.get(object.id)
+    this.clearTouchSelection()
+    if (entry) entry.node.visible = false
+    this.textInput = openText(this.host, data, transform, this.viewport, point, text => {
+      this.textInput = undefined
+      if (entry) entry.node.visible = true
+      if (text === data.text) return
+      if (object) {
+        if (text) this.replaceObject(object.id, { data: { ...data, text } })
+        else this.removeObjects([object.id])
+      } else if (text) {
+        const created = this.makeObject({ type: 'text', transform, data: { ...data, text } })
+        this.commit({ ...this.history.current, objects: [...this.history.current.objects, created] })
+      }
+    })
+  }
+
   private fingerDrag(start: Point): FingerDrag | undefined {
     const editor = this.app.editor
+    if (this.tool === 'line') {
+      const hit = this.touchHit(start)
+      if (!hit || this.getNodeObject(hit)?.type === 'ink') return
+      if (!editor.hasItem(hit)) this.choose(hit)
+    }
     if (!editor.editing || editor.innerEditing) return
     const { circle, resizePoints } = editor.editBox
-    const handle = editor.single ? hitHandle(start, circle, resizePoints) : -1
-    if (handle < 0) {
+    const type = editor.single && this.getNodeObject(editor.list[0])?.type
+    const handle = this.tool !== 'line' && type && type !== 'line' ? hitHandle(start, circle, resizePoints) : -1
+    if (handle < 0 || (type === 'text' && handle !== 8)) {
       const hit = this.touchHit(start)
       if (!hit || !editor.hasItem(hit)) return
     }
     const items = editor.list.map(node => ({ node, object: this.getNodeObject(node)! }))
     const { zoom } = this.viewport
-    const resize = handle < 0 ? null : handleDrag(items[0].node, items[0].object.transform,
-      handle, start, zoom, !!editor.config.lockRatio)
+    const resize = handle < 0 || (type === 'text' && handle !== 8) ? null : handleDrag(items[0].node, items[0].object.transform,
+      handle, start, zoom, shapes.includes(items[0].object.type) ? lockAspect(items[0].object.type) : !!editor.config.lockRatio,
+      angle => this.snapRotation(items[0].object,angle))
     return {
       move: point => {
+        this.setTransforming(true)
         for (const { node, object } of items) {
           this.dirty.add(object.id)
           if (resize) resize(point)
-          else node.set({ x: object.transform.x + (point.x - start.x) / zoom,
-            y: object.transform.y + (point.y - start.y) / zoom })
+          else {
+            const position = { x:object.transform.x + (point.x-start.x)/zoom,y:object.transform.y + (point.y-start.y)/zoom }
+            node.set(items.length === 1 ? this.snapMove(object,position) : position)
+          }
         }
+        if (resize) this.previewResize()
+        this.previewConnections()
         this.app.tree.updateLayout()
         editor.updateEditBox()
       },
@@ -411,27 +615,21 @@ export class NoteEditor {
     }
   }
 
-  setLockRatio(enabled: boolean) {
-    this.app.editor.config.lockRatio = enabled
-    this.publish()
-  }
-
-  transformSelection(action: 'scale' | 'angle' | 'ratio' | 'reset', value?: number) {
+  transformSelection(action: 'scale' | 'angle', value?: number) {
     this.finishInput()
     for (const node of this.app.editor.list) {
       const object = this.getNodeObject(node)
       if (!object) continue
       const t = { ...object.transform }
       const base = object.original ?? identity
-      if (action === 'scale' || action === 'reset') {
+      if (action === 'scale') {
         const factor = (value ?? 100) / 100
         if (!number(factor) || factor <= 0 || factor > 100) return
         t.scaleY = value && this.app.editor.config.lockRatio
           ? t.scaleY * Math.abs(factor * base.scaleX / t.scaleX) : base.scaleY * factor
         t.scaleX = base.scaleX * factor
       }
-      if (action === 'ratio') t.scaleY = base.scaleY * Math.abs(t.scaleX / base.scaleX)
-      if (action === 'angle' || action === 'reset') t.rotation = value ?? base.rotation
+      if (action === 'angle') t.rotation = value ?? base.rotation
       if (!validTransform(t)) return
       this.dirty.add(object.id)
       anchored(node, t)
@@ -441,9 +639,34 @@ export class NoteEditor {
 
   editObject(id: string) {
     const entry = this.nodes.get(id)
-    if (!entry?.node.editable) return
-    this.select([id])
-    this.app.editor.openInnerEditor(entry.node)
+    if (entry?.object.type === 'text') this.startText(undefined, entry.object)
+  }
+
+  textWidth(id: string) {
+    return this.nodes.get(id)?.node.boxBounds.width ?? 12
+  }
+
+  selectionBounds() {
+    this.app.tree.updateLayout()
+    let bounds: Paper | undefined
+    for (const node of this.app.editor.list) {
+      const b = node.getBounds('stroke', 'world')
+      bounds = bounds ? include(bounds, b) : b
+    }
+    return bounds
+  }
+
+  // Preview parameter handles on the mounted node. Only the release enters
+  // document history, so a long drag still undoes and persists as one edit.
+  previewGeometry(id: string, preview?: NoteObject) {
+    const entry = this.nodes.get(id)
+    if (!entry || !isGeometry(entry.object.type)) return
+    const value = preview ?? entry.object
+    entry.definition?.update?.(entry.node, value)
+    entry.node.set(value.transform)
+    this.previewConnections(value)
+    this.app.tree.updateLayout()
+    this.app.editor.updateEditBox()
   }
 
   private contentBounds() {
@@ -492,6 +715,7 @@ export class NoteEditor {
     }
     if (this.snapshot && x === this.viewport.x && y === this.viewport.y && zoom === this.viewport.zoom) return
     this.viewport = { x, y, zoom }
+    this.textInput?.place(this.viewport)
     this.stage.set({ x, y, scaleX: zoom, scaleY: zoom })
     // Moving our stage does not trigger a Leafer pointer event.
     if (this.tool === 'select' || this.touchSelection) {
@@ -506,6 +730,7 @@ export class NoteEditor {
       }
     }
     this.publishView()
+    if (cursor) this.overlay.hover(cursor)
   }
 
   zoomBy(factor: number, anchor = this.viewportCenter()) {
@@ -541,9 +766,12 @@ export class NoteEditor {
     if (this.destroyed) return
     this.destroyed = true
     this.listeners.clear()
+    this.textInput?.close()
     this.input.destroy()
     this.pencil.destroy()
     this.app.editor.closeInnerEditor()
+    this.overlay.destroy()
+    this.clearResizePreviews()
     this.tiles.destroy()
     this.app.destroy()
     this.restoreHost()
@@ -552,17 +780,23 @@ export class NoteEditor {
   private viewportCenter(): Point { return { x: this.host.clientWidth / 2, y: this.host.clientHeight / 2 } }
 
   private finishInput() {
+    this.textInput?.close()
     this.input.cancel()
     this.app.editor.closeInnerEditor()
+  }
+
+  private setTransforming(value: boolean) {
+    if (this.transforming === value) return
+    this.transforming = value
+    this.publish()
   }
 
   private publish() {
     const { paper, objects } = this.history.current
     this.controls = {
-      lockRatio: !!this.app.editor.config.lockRatio,
-      outline: this.outline, inkOnly: this.inkOnly,
-      nib:this.nib, brush: this.brush, twoFingerPan: this.twoFingerPan,
-      tool: this.tool, color: this.color, brushSize: this.brushSize, algorithm: this.algorithm,
+      snapping: this.snapping, shapeStyle: this.shapeStyle, transforming: this.transforming, inkOnly: this.inkOnly,
+      nib:this.nib, twoFingerPan: this.twoFingerPan,
+      tool: this.tool, color: this.color, brushSize: this.brushSize,
       selection: this.app.editor.list.flatMap(node => this.ids.get(node) ?? []),
       paper: { ...paper }, objectCount: objects.length,
       revision: this.revision, canUndo: this.history.canUndo, canRedo: this.history.canRedo,
@@ -572,6 +806,7 @@ export class NoteEditor {
 
   private publishView() {
     this.snapshot = { ...this.controls, viewport: { ...this.viewport } }
+    this.updatePorts()
     this.listeners.forEach(listener => listener())
   }
 
@@ -593,7 +828,7 @@ export class NoteEditor {
     return { ...object, original, data: structuredClone(draft.data) }
   }
 
-  private replaceObject(id: string, patch: { transform?: Partial<Transform>; data?: ObjectData }, keepNode?: IUI) {
+  private replaceObject(id: string, patch: { transform?: Partial<Transform>; data?: ObjectData }) {
     const entry = this.nodes.get(id)
     if (!entry) throw new Error('Unknown object ID: ' + id)
     const next = this.makeObject({
@@ -601,7 +836,6 @@ export class NoteEditor {
       transform: { ...entry.object.transform, ...patch.transform },
       data: patch.data ?? entry.object.data,
     }, id)
-    if (keepNode === entry.node) entry.object = next
     this.commit({
       ...this.history.current,
       objects: this.history.current.objects.map(object => object.id === id ? next : object),
@@ -616,6 +850,7 @@ export class NoteEditor {
   private changed() {
     this.revision++
     this.reconcile()
+    this.followConnections()
     if (this.finite) {
       // Keep ink margins, text growth and recropped PDF content inside the same history entry.
       const doc = this.history.current
@@ -708,9 +943,42 @@ export class NoteEditor {
   }
 
   private beginTool(start: PointerSample): ToolGesture | undefined {
+    const screen = (p: Point) => ({ x: p.x*this.viewport.zoom + this.viewport.x, y: p.y*this.viewport.zoom + this.viewport.y })
+    const origin = screen(start)
+    if (this.tool === 'text') {
+      return { move() {}, end: up => {
+        if (Math.hypot(up.x-start.x, up.y-start.y)*this.viewport.zoom > 5) return
+        const hit = this.touchHit(origin)
+        const existing = hit && this.getNodeObject(hit)
+        this.startText(origin, existing?.type === 'text' ? existing : undefined)
+      } }
+    }
+    const snap = this.tool === 'line' ? this.beginSnap(start.pointerType) : undefined
+    if (isGeometry(this.tool)) {
+      // Only a port or empty paper starts a new connector. Decide once, before
+      // any motion, so crossing a port while moving a shape cannot draw a line.
+      const port = snap?.(start).anchor
+      const drag = port ? undefined : this.fingerDrag(origin)
+      if (drag) {
+        this.clearGuides()
+        let moving = false
+        const move = (p: Point) => {
+          const point = screen(p)
+          if (moving || Math.hypot(point.x-origin.x, point.y-origin.y) > 3) {
+            moving = true
+            drag.move(point)
+          }
+        }
+        return { move: batch => move(batch[batch.length-1]), end: p => { move(p); drag.end(false) }, cancel: () => drag.end(true) }
+      }
+      this.clearTouchSelection()
+    }
     const paper = this.history.current.paper
     const right = paper.x + paper.width, bottom = paper.y + paper.height
-    if (this.finite && (start.x < paper.x || start.x > right || start.y < paper.y || start.y > bottom)) return
+    if (this.finite && (start.x < paper.x || start.x > right || start.y < paper.y || start.y > bottom)) {
+      this.clearGuides()
+      return
+    }
     const bounded = (p: PointerSample) => {
       if (this.finite) {
         p.x = clamp(p.x, paper.x, right)
@@ -726,11 +994,12 @@ export class NoteEditor {
         if(additions.length) this.pencil.finish()
         else this.pencil.clear()
       }
+      this.clearGuides()
       this.setPreview(null)
       hidden.forEach(({ node, visible, hittable }) => node.set({ visible, hittable }))
     }
     const tool = this.tools.get(this.tool)!
-    const source = this.algorithms.get(this.algorithm)!
+    const source = goodNotesInk
     const trace = this.tool === 'pen' || this.tool === 'highlighter' ? this.observer?.ink(start, source) : undefined
     let gesture: ToolGesture | void
     const finish = (end?: PointerSample) => {
@@ -742,12 +1011,18 @@ export class NoteEditor {
         const objects = this.history.current.objects.filter(object => !hidden.has(object.id))
         this.commit({ ...this.history.current, objects: [...objects, ...additions] })
       }
+      if (end && isGeometry(this.tool)) {
+        const node = additions.length ? this.nodes.get(additions[0].id)?.node : this.touchHit(origin)
+        const type = node && this.getNodeObject(node)?.type
+        this.choose(type && (isGeometry(type) || this.tool === 'line' && type !== 'ink') ? node : undefined)
+      }
       trace?.finish(end ? additions[0] : undefined)
     }
     try {
       gesture = tool.begin(start, {
-        color: this.color, brushSize: this.brushSize, outline: this.outline, inkAlgorithm: trace?.algorithm ?? source,
-        brush: this.brush, nib:this.nib, zoom:this.viewport.zoom,
+        snap,
+        color: this.color, brushSize: this.brushSize, shapeStyle: this.shapeStyle, inkAlgorithm: trace?.algorithm ?? source,
+        nib:this.nib, zoom:this.viewport.zoom,
         liveInk: style=>{
           live=true
           return this.pencil.start(start,style,this.viewport)
@@ -817,6 +1092,11 @@ export class NoteEditor {
 
   private finishTransform(cancelled: boolean, native = true) {
     if (native && cancelled) this.app.interaction!.pointerCancel()
+    this.clearResizePreviews()
+    this.moveMagnet = undefined
+    this.angleMagnet = undefined
+    this.clearGuides()
+    this.setTransforming(false)
     if (!this.dirty.size) return
     if (!cancelled && this.finite) this.constrainMove()
     let changed = false
@@ -828,13 +1108,25 @@ export class NoteEditor {
       if (cancelled || !validTransform(transform)) node.set(object.transform)
       else if (Object.keys(identity).some(key => transform[key as keyof Transform] !== object.transform[key as keyof Transform])) {
         changed = true
-        return { ...object, transform }
+        // Moving a connector itself releases endpoints whose targets are left behind.
+        if (linked(object)) {
+          const data = { ...object.data }
+          for (const key of ['startLink','endLink']) {
+            const link = data[key] as { id:string } | null
+            if (link && !this.dirty.has(link.id)) data[key] = null
+          }
+          return { ...object, transform, data }
+        }
+        return bakeSize({ ...object, transform })
       }
       return object
     })
     this.dirty.clear()
     if (changed) this.commit({ ...this.history.current, objects })
-    else this.app.editor.updateEditBox()
+    else {
+      this.previewConnections()
+      this.app.editor.updateEditBox()
+    }
   }
 
   private handleKey(event: KeyboardEvent) {

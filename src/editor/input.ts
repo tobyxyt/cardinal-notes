@@ -11,7 +11,9 @@ export interface FingerDrag {
 interface InputTarget {
   tap(point: Point): void
   fingerDrag(point: Point): FingerDrag | undefined
-  clearTouchSelection(): void
+  preparePointer(point: Point, type: string): void
+  hover(point?: Point): void
+  bypass(value: boolean): void
   getViewport(): Viewport
   twoFingerPan(): boolean
   liveInk(): boolean
@@ -58,7 +60,9 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
   let pending: PointerSample[] = []
 
   const fromHost = (event: Event) => event.composedPath().includes(host)
-  const isEditingText = (event: Event) => (event.target as HTMLElement | null)?.isContentEditable
+  // selectstart often targets a text node, not the contenteditable element.
+  const isEditingText = (event: Event) => event.composedPath().some(node =>
+    node instanceof HTMLElement && node.isContentEditable && host.contains(node))
   const local = (event: PointerEvent | WheelEvent | Touch, rect = host.getBoundingClientRect()): Point =>
     ({ x: event.clientX - rect.left, y: event.clientY - rect.top })
   const sample = (event: PointerEvent, rect?: DOMRect, pointerType = event.pointerType): PointerSample => {
@@ -260,7 +264,8 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
       return
     }
     finishDrag(true)
-    target.clearTouchSelection()
+    target.bypass(event.altKey)
+    target.preparePointer(local(event), event.pointerType)
     host.focus({ preventScroll: true })
     // Once a pen starts, existing contacts stay parked until they lift.
     flushView()
@@ -295,6 +300,8 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
   doc.addEventListener('pointermove', event => {
     const id = event.pointerId
     if (!owned.has(id)) {
+      if (isEditingText(event)) return
+      if (!event.buttons && event.pointerType !== 'touch' && fromHost(event)) target.hover(local(event))
       if ((event.pointerType === 'touch' && fromHost(event)) || (active && fromHost(event))) consume(event)
       return
     }
@@ -322,6 +329,7 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
   const end = (event: PointerEvent, cancelled: boolean) => {
     const id = event.pointerId
     if (!owned.delete(id)) {
+      if (isEditingText(event)) return
       if (fromHost(event) && event.pointerType === 'touch') consume(event)
       return
     }
@@ -364,6 +372,7 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
   }
   // Leafer also listens for pointerleave directly on its canvas.
   host.addEventListener('pointerleave', event => {
+    target.hover()
     if (event.pointerType === 'touch') event.stopPropagation()
   }, capture)
   host.addEventListener('selectstart', event => {
@@ -392,8 +401,15 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
       cancel()
     } else if (!active && nativeId === undefined) target.key(event)
   }, capture)
-  doc.addEventListener('keyup', event => { if (event.code === 'Space') space = false }, listen)
+  win.addEventListener('keydown', event => {
+    if (event.key === 'Alt' && !isEditingText(event)) target.bypass(true)
+  }, capture)
+  win.addEventListener('keyup', event => {
+    if (event.code === 'Space') space = false
+    if (event.key === 'Alt') target.bypass(false)
+  }, capture)
   win.addEventListener('blur', () => {
+    target.bypass(false)
     space = false
     if (active?.inkEnd && target.liveInk()) finishGesture(false)
     cancel()

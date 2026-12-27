@@ -1,7 +1,8 @@
 import { BlobReader, BlobWriter, TextReader, ZipReader, ZipWriter, type FileEntry } from '@zip.js/zip.js'
 import { CARD_LIST_SUFFIX, loadCards, type CardListState } from '../cards/cardStorage'
 import { validRegion } from '../cards/pdfReferenceIndex'
-import { ellipse, imageObject, inkObject, rectangle, textObject } from '../editor/objects'
+import { geometryObjects } from '../editor/geometry'
+import { imageObject, inkObject, textObject } from '../editor/objects'
 import { ACTIVE_DATASET_KEY, datasetKey, readActiveDataset, workspaceDataset } from '../dataset'
 import { openPdf, pdfHash } from '../pdf/pdfDocument'
 import { listPdfs, readPdf, removeStagedPdfs, writeRestoredPdfs, type PdfFile } from '../pdf/pdfStorage'
@@ -88,7 +89,7 @@ async function verifyPdf(file: PdfFile, blob: Blob) {
 }
 
 function verifyCanvas(canvas: CanvasData, title: string, pages: Map<string, number>) {
-  const definitions = [ellipse, rectangle, textObject, inkObject, imageObject]
+  const definitions = [...geometryObjects, textObject, inkObject, imageObject]
   for (const { type, data } of canvas.document.objects) {
     if (type === 'pdf-region') {
       check(validRegion(data) && data.pageNumber <= (pages.get(data.pdfId) ?? 0), `PDF 选区或来源无效：${title}`)

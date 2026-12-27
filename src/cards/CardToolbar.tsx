@@ -1,7 +1,9 @@
-import { useSyncExternalStore } from 'react'
-import { goodNotesId, perfectFreehand, type EditorSnapshot, type NoteEditor, type NoteObject } from '../editor'
+import { useRef, useState, useSyncExternalStore } from 'react'
+import type { EditorSnapshot, NoteEditor } from '../editor'
+import { isGeometry, rounded, shapes } from '../editor/geometry'
+import { Numeric, Palette, StyleControls } from './StyleControls'
+import ObjectToolbar from './ObjectToolbar'
 import type { PdfRegion } from '../pdf/pdfRegion'
-import { regionIn } from './pdfReferenceIndex'
 import WorkspaceIcon from '../WorkspaceIcon'
 
 const tools = [
@@ -11,73 +13,41 @@ const tools = [
   ['highlighter', '荧光笔', 'M3 15l4-4 3 3-4 3H3z M6 10l8-8 4 4-8 8z M10 18h7'],
   ['eraser', '橡皮擦', 'M3 12l9-10 6 6-8 9H7z M7 8l6 6 M10 17h7'],
   ['text', '文字', 'M4 6V3h12v3 M10 3v14 M7 17h6'],
-  ['rectangle', '矩形', 'M3 4h14v12H3z'],
-  ['ellipse', '椭圆', 'M2 10a8 7 0 1 0 16 0 8 7 0 1 0-16 0'],
+  ['shapes', '图形', ''],
+  ['line', '线条', 'M3 16L17 4M10 4h7v7'],
 ] as const
 
-function TransformOptions({ editor, object, lock }: { editor: NoteEditor; object: NoteObject; lock: boolean }) {
-  const { scaleX, rotation } = object.transform
-  const percent = Math.abs(scaleX / (object.original?.scaleX ?? 1)) * 100
-  function input(action: 'scale' | 'angle', label: string, value: number, unit: string) {
-    const display = +value.toFixed(2)
-    return <span className="card-option">
-      <label>{label} <input key={object.id + ':' + display} type="number" step="any" defaultValue={display}
-        aria-label={'元素' + label} inputMode="decimal"
-        onKeyDown={event => {
-          if (event.key === 'Escape') event.currentTarget.value = String(display)
-          if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur()
-        }}
-        onBlur={event => {
-          const field = event.currentTarget
-          const next = field.valueAsNumber
-          field.value = String(display)
-          if (Number.isFinite(next) && next !== display && editor.getSnapshot().selection[0] === object.id)
-            editor.transformSelection(action, next)
-        }} />{unit}</label>
-      <button className="tool-button" title={'恢复' + label} aria-label={'恢复' + label}
-        onClick={() => editor.transformSelection(action)}>↺</button>
-    </span>
-  }
-  return <div className="card-tool-bar card-transform">
-    {input('scale', '缩放', percent, '%')}
-    {input('angle', '旋转', rotation, '°')}
-    <button className="text-button" aria-pressed={lock} onClick={() => editor.setLockRatio(!lock)}>锁定比例</button>
-    <button className="text-button" onClick={() => editor.transformSelection('ratio')}>恢复比例</button>
-    <button className="text-button" onClick={() => editor.transformSelection('reset')}>恢复全部</button>
-    <button className="tool-button" aria-label="删除所选" onClick={() => editor.removeObjects([object.id])}><WorkspaceIcon name="trash" /></button>
-  </div>
-}
-
-const colors = [
-  ['墨黑', '#242735'], ['紫色', '#655ab0'], ['蓝色', '#3078d4'],
-  ['绿色', '#148775'], ['红色', '#dc505b'], ['黄色', '#ffc83d'],
-] as const
+const names = ['矩形', '正方形', '椭圆', '正圆', '三角形', '菱形', '平行四边形', '梯形']
+const icons = [
+  'M2 6h20v12H2z', 'M4 4h16v16H4z', 'M2 12a10 6 0 1 0 20 0a10 6 0 1 0 -20 0',
+  'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0', 'M12 3L22 20H2Z', 'M12 2L22 12L12 22L2 12Z',
+  'M7 5H22L17 19H2Z', 'M7 5H17L22 19H2Z',
+]
 
 type Controls = Omit<EditorSnapshot, 'viewport'>
 
 function ToolOptions({ editor, state }: { editor: NoteEditor; state: Controls }) {
-  const { tool, algorithm, nib, color, brushSize, outline, inkOnly } = state
+  const { tool, nib, color, brushSize, inkOnly } = state
   const pen = tool === 'pen'
   const ink = pen || tool === 'highlighter'
-  const shape = tool === 'rectangle' || tool === 'ellipse'
+  const shape = isGeometry(tool)
   const text = tool === 'text'
   if (tool === 'select') return null
 
   return <div className="card-tool-bar card-settings" role="group" aria-label="工具选项">
-    {ink && <div className="card-option">
-      <select aria-label="笔迹引擎" value={algorithm} onChange={event => editor.setInkAlgorithm(event.target.value)}>
-        <option value={goodNotesId}>GoodNotes-Ink</option>
-        <option value={perfectFreehand.id}>Perfect Freehand</option>
-      </select>
-      {pen && algorithm === goodNotesId && <select aria-label="笔型" value={nib}
-        onChange={event => editor.setNib(event.target.value as typeof nib)}>
-        <option value="fountain">钢笔</option><option value="ballpoint">圆珠笔</option><option value="brush">秀丽笔</option>
-      </select>}
-    </div>}
-    {shape && <div className="card-option card-segment">
-      <button aria-pressed={!outline} onClick={() => editor.setOutline(false)}>实心</button>
-      <button aria-pressed={outline} onClick={() => editor.setOutline(true)}>描边</button>
-    </div>}
+    {pen && <select aria-label="笔型" value={nib}
+      onChange={event => editor.setNib(event.target.value as typeof nib)}>
+      <option value="fountain">钢笔</option><option value="ballpoint">圆珠笔</option><option value="brush">秀丽笔</option>
+    </select>}
+    {shape && <StyleControls key={tool} mode={tool === 'line' ? 'line' : 'shape'}
+      data={{ color, ...state.shapeStyle, strokeWidth: brushSize }}
+      change={({ color, strokeWidth, ...rest }) => {
+        if (typeof color === 'string') editor.setBrush({ color })
+        if (typeof strokeWidth === 'number') editor.setBrush({ size: strokeWidth })
+        editor.setShapeStyle(rest)
+      }} />}
+    {rounded(tool) && <Numeric name="圆角" value={Number(state.shapeStyle.radius ?? 0)}
+      change={radius => editor.setShapeStyle({ radius })} />}
     {tool === 'eraser' && <div className="card-option card-segment">
       <button aria-pressed={!inkOnly} onClick={() => editor.setInkOnly(false)}>全部对象</button>
       <button aria-pressed={inkOnly} onClick={() => editor.setInkOnly(true)}>仅笔迹</button>
@@ -86,29 +56,13 @@ function ToolOptions({ editor, state }: { editor: NoteEditor; state: Controls })
       <input type="checkbox" checked={state.twoFingerPan} onChange={event => editor.setTwoFingerPan(event.target.checked)} />
       仅双指平移
     </label>}
-    {(ink || shape || text) && <div className="card-option card-colors">
-      {colors.map(([name, value]) => <button key={value} title={name} aria-label={name}
-        aria-pressed={color === value} onClick={() => editor.setBrush({ color: value })}>
-        <span style={{ background: value }} />
-      </button>)}
-      <label className="card-custom" title="自定义颜色">
-        {!colors.some(([, value]) => value === color) && <span style={{ background: color }} />}
-        <input aria-label="自定义颜色" type="color" value={color}
-          onChange={event => editor.setBrush({ color: event.target.value })} />
-      </label>
-    </div>}
-    {(ink || text || (shape && outline)) && <label className="card-option card-range">
+    {(ink || text) && <Palette color={color} change={color => editor.setBrush({ color })} />}
+    {(ink || text) && <label className="card-option card-range">
       {text ? '字号' : '粗细'}
       <input aria-label={text ? '字号' : '粗细'} type="range" min={text ? 8 : 1}
         max={text ? 80 : 20} step={text ? 1 : 0.5} value={brushSize}
         onChange={event => editor.setBrush({ size: Number(event.target.value) })} />
       <output>{brushSize}</output>
-    </label>}
-    {ink && algorithm === perfectFreehand.id && <label className="card-option card-range">
-      平滑
-      <input aria-label="平滑" type="range" min="0" max="100" value={Math.round(state.brush.smoothing * 100)}
-        onChange={event => editor.setBrush({ smoothing: Number(event.target.value) / 100 })} />
-      <output>{Math.round(state.brush.smoothing * 100)}</output>
     </label>}
   </div>
 }
@@ -117,23 +71,48 @@ type ToolbarProps = { adjust: (id: string, region: PdfRegion) => void; editor: N
 
 export default function CardToolbar({ editor, open, insert, adjust }: ToolbarProps) {
   const state = useSyncExternalStore(editor.subscribe, editor.getControlsSnapshot)
-  const object = state.selection.length === 1 ? editor.committedDocument.objects.find(o => o.id === state.selection[0]) : null
-  const region = object && regionIn(object)
+  const touchRelease = useRef({ tool: '', time: -Infinity })
+  const [choosing, setChoosing] = useState(false)
+  const [last, setLast] = useState('rectangle')
+  const active = shapes.includes(state.tool)
+  const current = active ? state.tool : last
+  function selectTool(tool: string) {
+    if (tool === 'shapes') {
+      editor.setTool(current)
+      setChoosing(!choosing || !!state.selection.length)
+    } else {
+      setChoosing(false)
+      if (shapes.includes(tool)) setLast(tool)
+      editor.setTool(tool)
+    }
+  }
   return <>
+    {!!state.selection.length && <ObjectToolbar editor={editor} open={open} adjust={adjust} />}
     <div className="card-tool-dock">
-      {object && <TransformOptions editor={editor} object={object} lock={state.lockRatio} />}
-      {(state.selection.length > 1 || region || object?.type === 'text') && <div className="card-tool-bar">
-        {region && object && <button className="text-button" onClick={() => adjust(object.id, region)}>调整选区</button>}
-        {region && <button className="text-button" onClick={() => open(region)}>跳转到 PDF 来源</button>}
-        {object?.type === 'text' && <button className="text-button" onClick={() => editor.editObject(object.id)}>编辑文字</button>}
-        {!object && <button className="tool-button" aria-label="删除所选" onClick={() => editor.removeObjects(state.selection)}><WorkspaceIcon name="trash" /></button>}
+      {choosing && active && !state.selection.length && <div className="card-tool-bar shape-picker" role="group" aria-label="选择图形">
+        {shapes.map((kind, i) => <button key={kind} title={names[i]} aria-label={names[i]} aria-pressed={kind === current} onClick={() => selectTool(kind)}>
+          <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
+            strokeLinejoin="round" aria-hidden="true"><path d={icons[i]} /></svg>
+        </button>)}
       </div>}
       {!state.selection.length && <ToolOptions editor={editor} state={state} />}
       <div className="card-tool-bar card-main-tools" role="toolbar" aria-label="Card 工具">
         {tools.map(([tool, title, path]) => <button key={tool} title={title} aria-label={title} className="tool-button"
-          aria-pressed={state.tool === tool} onClick={() => editor.setTool(tool)}>
-          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor"
-            strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={path} /></svg>
+          aria-pressed={tool === 'shapes' ? active : state.tool === tool}
+          onPointerUp={event => {
+            if (event.pointerType !== 'touch' || !event.isPrimary) return
+            const box = event.currentTarget.getBoundingClientRect()
+            if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) return
+            touchRelease.current = { tool, time: performance.now() }
+            selectTool(tool)
+          }} onClick={event => {
+            const last = touchRelease.current
+            if (!event.detail || last.tool !== tool || performance.now() - last.time > 500) selectTool(tool)
+          }}>
+          <svg width="20" height="20" viewBox={tool === 'shapes' ? '0 0 24 24' : '0 0 20 20'} fill="none" stroke="currentColor"
+            strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d={tool === 'shapes' ? icons[shapes.indexOf(current)] : path} />
+          </svg>
         </button>)}
         <button className="tool-button" title="插入 PDF 选区" aria-label="插入 PDF 选区" onClick={insert}>
           <WorkspaceIcon name="insert" />

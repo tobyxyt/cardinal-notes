@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { createEditor, goodNotesId, type NoteEditor } from '../editor'
+import { createEditor, type NoteEditor } from '../editor'
 import type { PdfRegion } from '../pdf/pdfRegion'
 import type { Card } from './cardStorage'
 import { openCanvas } from './canvasPersistence'
@@ -47,7 +47,6 @@ export default function CardEditor(props: Props) {
           selectionColor: getComputedStyle(element).getPropertyValue('--focus').trim(),
         })
         current.registerObject(pdfRegionDefinition(region => callbacks.current.onOpenPdfSource(region)))
-        current.setInkAlgorithm(goodNotesId)
         const writer = session.watch(current, setError)
         current.includeContent()
         if (!session.fresh) current.setViewport(session.data.viewport)

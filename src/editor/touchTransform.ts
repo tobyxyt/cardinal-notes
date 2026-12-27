@@ -31,7 +31,7 @@ export function anchored(node: IUI, transform: Transform, anchor?: Point) {
   node.set({ x: transform.x + before.x - after.x, y: transform.y + before.y - after.y })
 }
 
-export function handleDrag(node: IUI, base: Transform, handle: number, start: Point, zoom: number, locked: boolean) {
+export function handleDrag(node: IUI, base: Transform, handle: number, start: Point, zoom: number, locked: boolean, snapRotation: (angle: number) => number) {
   const pivot = center(node)
   const angle = (p: Point) => Math.atan2(p.y - pivot.y, p.x - pivot.x)
   const box = { ...node.boxBounds }
@@ -46,8 +46,7 @@ export function handleDrag(node: IUI, base: Transform, handle: number, start: Po
     node.set(base)
     if (handle === 8) {
       const angleNow = base.rotation + (angle(point) - angle(start)) * 180 / Math.PI
-      const snap = Math.round(angleNow / 90) * 90
-      anchored(node, { ...base, rotation: Math.abs(angleNow - snap) < 3 ? snap : angleNow })
+      anchored(node, { ...base, rotation: snapRotation(angleNow) })
     } else {
       const dx = (point.x - start.x) / zoom, dy = (point.y - start.y) / zoom
       const u = c * dx + s * dy, v = c * dy - s * dx

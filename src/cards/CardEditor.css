@@ -5,7 +5,7 @@
   background: #e9e9ef; isolation: isolate;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
 }
-.card-editor :is(input, textarea, [contenteditable=true]), .leafer-text-editor {
+.card-editor :is(input, textarea, [contenteditable=true], .card-text-input) {
   -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
 }
 .card-paper { position: absolute; background-color: #fffefa; box-shadow: 0 1px 5px #29253726; pointer-events: none; }
@@ -20,7 +20,7 @@
 .card-zoom, .card-save-error, .card-tool-dock { z-index: 2; }
 .card-zoom { z-index: 3; align-items: center; }
 .paper-menu {
-  position: absolute; left: 0; top: calc(100% + 6px); padding: 12px; width: min(276px, 100cqi - 26px);
+  position: absolute; left: 0; bottom: calc(100% + 6px); overflow: auto; overscroll-behavior: contain; padding: 12px; width: min(276px, 100cqi - 26px);
   display: grid; gap: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
   color: var(--muted); font-size: 12px; box-shadow: 0 6px 22px #2925371f;
 }
@@ -35,13 +35,12 @@
 .paper-menu button[aria-pressed=true] { outline: 1.5px solid var(--focus); }
 .card-zoom .paper-menu button[aria-pressed=true] { background: var(--selected); color: var(--accent); }
 .paper-menu button span { display: block; height: 42px; margin: 0 2px 6px; background-color: #fffefa; border: 1px solid var(--line); border-radius: 5px; }
-.card-transform { font-size: 12px; }
-.card-transform input {
-  width: 52px; border: 1px solid var(--line); border-radius: 6px; padding: 5px 3px; color: var(--ink);
+.card-number input {
+  width: 48px; border: 1px solid var(--line); border-radius: 6px; padding: 5px 3px; color: var(--ink);
   text-align: center; font: inherit; appearance: textfield; background: var(--chrome);
 }
-.card-transform input::-webkit-inner-spin-button { appearance: none; }
-.card-transform .text-button { font-size: 12px; padding-inline: 8px; }
+.card-number input::-webkit-inner-spin-button { appearance: none; }
+.object-toolbar .text-button { font-size: 12px; padding-inline: 8px; }
 .card-surface { position: absolute; inset: 0; outline: none; isolation: isolate; overflow: hidden; }
 .card-tool-dock {
   position: absolute;
@@ -133,8 +132,135 @@
 .card-range input { width: 76px; }
 .card-range output { min-width: 24px; color: var(--ink); font-variant-numeric: tabular-nums; }
 @media (pointer: coarse) {
-  .card-main-tools { --tool-size: clamp(36px, (100cqi - 56px) / 11, 44px); }
+  .card-main-tools, .card-tool-bar.object-toolbar { --tool-size: clamp(36px, (100cqi - 56px) / 11, 44px); }
   .card-colors button, .card-custom { width: 32px; }
   .card-colors span, .card-custom::before { width: 20px; height: 20px; }
 }
 .card-save-error { position: absolute; top: 62px; left: 10px; right: 10px; color: #962623; }
+
+.card-text-input {
+  position: absolute; z-index: 4; left: 0; top: 0; transform-origin: top left;
+  min-width: 1em; min-height: 1.4em; outline: 1px solid var(--focus); outline-offset: 3px;
+  font-family: Arial, sans-serif; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere;
+  cursor: text; caret-color: var(--focus); touch-action: manipulation;
+}
+.object-toolbar {
+  position: absolute; z-index: 2; width: max-content;
+  gap: 2px; padding: 4px; flex-wrap: nowrap; max-width: calc(100% - 16px);
+}
+.object-toolbar .tool-button { width: var(--tool-size); font-size: 18px; border-radius: 7px; }
+.object-toolbar .tool-button:hover, .card-settings .style-trigger:hover { color: var(--accent); background: var(--selected); }
+.card-number { display: inline-flex; gap: 4px; align-items: center; color: var(--muted); font-size: 12px; }
+.card-settings .card-number input { height: 30px; min-height: 0; padding: 3px; }
+
+.card-settings .style-trigger, .color-panel > button {
+  display: inline-flex; align-items: center; gap: 5px; padding: 5px 7px; min-height: 32px;
+  border-radius: 7px; color: var(--ink);
+}
+.style-trigger > span { width: 16px; height: 16px; border-radius: 50%; border: 1px solid #0002; }
+.color-panel {
+  flex: 1 1 100%; display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+  gap: 4px 10px; padding-top: 3px; border-top: 1px solid var(--line);
+}
+.card-settings select { max-width: 115px; }
+.shape-picker { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 7px; }
+.shape-picker button {
+  display: grid; place-items: center; width: 46px; height: 42px; padding: 0; cursor: pointer;
+  background: transparent; color: var(--ink); border: none; border-radius: 8px;
+}
+.shape-picker button:hover { background: var(--chrome); }
+.geometry-handle {
+  position: absolute; z-index: 1; background: transparent; border: 0; padding: 0;
+  display: grid; place-items: center; width: 26px; height: 26px; transform: translate(-50%, -50%);
+  touch-action: none; cursor: grab;
+}
+.geometry-handle::after {
+  content: ''; width: 10px; height: 10px; transform: rotate(45deg); background: var(--focus);
+  border: 1.5px solid white; border-radius: 2px; box-shadow: 0 0 2px #30295360;
+}
+.geometry-handle[data-end]::after { border: 2px solid var(--focus); border-radius: 50%; background: white; }
+.geometry-handle[data-vertex]::after {
+  border-radius: 50%; width: 12px; height: 12px; border: 2px solid white; box-shadow: 0 0 0 1px var(--focus);
+}
+.geometry-handle:active { cursor: grabbing; }
+@media (pointer: coarse) {
+  .geometry-handle { width: 34px; height: 34px; }
+  .card-settings .card-number input { height: 34px; }
+}
+
+.card-zoom.canvas-settings {
+  top: auto; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 5;
+}
+.snap-settings { color: var(--ink); }
+.settings-tabs { display: flex; gap: 5px; width: 100%; }
+.snap-settings legend { color: var(--muted); font-weight: 600; padding: 0; }
+.port-display { margin-left: auto; }
+.port-display select { border: 1px solid var(--line); color: var(--ink); border-radius: 6px; background: var(--surface); padding: 5px; }
+.snap-settings small { flex-basis: 100%; }
+.snap-settings label { display: flex; align-items: center; gap: 5px; cursor: pointer; min-height: 34px; }
+.snap-settings > label { justify-content: space-between; }
+.snap-settings fieldset {
+  margin: 9px 0 0; border: 0; padding: 3px 0; display: flex; gap: 2px 14px; flex-wrap: wrap;
+  min-width: 0;
+}
+.snap-settings fieldset:disabled { opacity: .5; }
+.snap-settings input { margin: 0; accent-color: var(--focus); cursor: pointer; }
+.snap-settings input[type=checkbox] { width: 16px; height: 16px; }
+.snap-settings .snap-distance { flex-basis: 100%; }
+.snap-distance input { flex: 1; min-width: 20px; }
+.snap-distance output { width: 20px; text-align: center; }
+.snap-settings small { color: var(--muted); font-size: 11px; }
+.snap-ports {
+  position: absolute; inset: 0; pointer-events: none; z-index: 3; transform-origin: 0 0;
+}
+.snap-ports span {
+  position: absolute; width: var(--port-size); height: var(--port-size);
+  transform: translate(-50%,-50%) scale(var(--dot-scale)); opacity: .63;
+  background: var(--surface); border-radius: 50%; border: 1.5px solid var(--focus);
+}
+.snap-ports[data-mode=near] > div:not(.near) { visibility:hidden; }
+.snap-ports .near span { width: 10px; height: 10px; opacity: 1; }
+.snap-guides i { position: absolute; width: 300vmax; border-top: 1px dashed var(--focus); opacity: .8; }
+.snap-guides { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+.snap-guides span {
+  position: absolute; transform: translate(-50%,-50%); width: 8px; height: 8px;
+  border: 1.5px solid var(--focus); border-radius: 50%; background: var(--surface);
+}
+.snap-guides .snap-hit {
+  width: 11px; height: 11px; background: var(--focus); border: 2px solid white;
+  box-shadow: 0 0 0 2px var(--focus);
+}
+.object-toolbar > .style-trigger {
+  width: var(--tool-size); height: var(--tool-size); justify-content: center; padding: 0;
+}
+.object-toolbar .stroke-swatch::after {
+  display: block; content: ''; margin: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--surface);
+}
+.object-panel {
+  position: absolute; display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+  width: max-content; max-width: calc(100cqi - 20px); gap: 6px; padding: 7px; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 4px 16px #2925371f;
+}
+.object-panel button:not(.tool-button,.card-colors button) {
+  min-height: 32px; border-radius: 7px; padding: 4px 8px; background: var(--chrome);
+}
+.object-panel button:hover, .object-panel button[aria-pressed=true], .angle-panel > div button[aria-pressed=true] {
+  color: var(--accent); background: var(--selected);
+}
+.angle-panel { display: grid; grid-template-columns: repeat(3,1fr); }
+.angle-panel > div { display: flex; align-items: center; gap: 2px; }
+.angle-panel > div button { display: grid; place-items: center; }
+.angle-panel input:disabled { color: var(--accent); }
+@container (width < 380px) {
+  .angle-panel { grid-template-columns: repeat(2,1fr); }
+  .object-toolbar > .tool-button, .object-toolbar > .style-trigger { min-width: 0; flex: 1; }
+}
+
+.card-editor:has(.angle-panel) .geometry-handle[data-letter]::before {
+  content: attr(data-letter); position: absolute; left: 100%; top: -4px; color: var(--accent);
+  background: var(--surface); padding: 1px 3px; border-radius: 4px;
+  font-size: 12px; font-weight: 600; text-shadow: 0 0 3px var(--surface);
+}
+.card-editor:has(.snap-hit) .geometry-handle[data-end]:active::after {
+  background: var(--focus); border-color: white; box-shadow: 0 0 0 2px var(--focus);
+}
