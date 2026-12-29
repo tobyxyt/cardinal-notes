@@ -57,7 +57,7 @@ export function recrop(editor: NoteEditor, id: string, previous: PdfRegion, regi
   const object = editor.committedDocument.objects.find(item => item.id === id)
   if (object?.type !== 'pdf-region' || previous.pdfId !== region.pdfId || previous.pageNumber !== region.pageNumber ||
       Object.entries(previous).some(([key, value]) => object.data[key] !== value)) return
-  const data = { ...region, rotation: previous.rotation }
+  const data = { ...object.data, ...region, rotation: previous.rotation }
   const [x0, y0] = corner(previous), [x1, y1] = corner(data)
   const t = object.transform
   const dx = (x1 - x0) * t.scaleX, dy = (y1 - y0) * t.scaleY

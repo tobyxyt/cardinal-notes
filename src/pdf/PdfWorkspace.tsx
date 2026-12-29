@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import WorkspaceIcon from '../WorkspaceIcon'
 import PdfList from './PdfList'
 import PdfViewerReader from './PdfViewerReader'
-import type { PdfRegion, PdfRegionMode, PdfRegionReference } from './pdfRegion'
+import type { PdfLink, PdfRegion, PdfRegionMode, PdfRegionReference } from './pdfRegion'
 import type { PdfView } from '../workspace/workspaceStorage'
 import type { PdfWorkspaceState } from './usePdfWorkspace'
 import './pdf.css'
@@ -18,6 +18,7 @@ type PdfWorkspaceProps = {
   onStartSelection: () => void
   onCancelSelection: () => void
   onConfirmRegion: (region: PdfRegion) => void
+  onConfirmLink: (link: PdfLink) => void
   references: PdfRegionReference[]
   onOpenCard: (cardId: string) => void
 }
@@ -52,7 +53,7 @@ export default function PdfWorkspace({ pdf, workspaceId, reading, onReadingChang
       {!activeId && props.selectionMode && (
         <div className="pdf-tools">
           <span role="status">请先导入要引用的 PDF</span>
-          <button type="button" className="text-button" onClick={props.onCancelSelection}>取消选区</button>
+          <button type="button" className="text-button" onClick={props.onCancelSelection}>{props.selectionMode === 'page' || props.selectionMode === 'link' ? '取消链接' : '取消选区'}</button>
         </div>
       )}
     </section>

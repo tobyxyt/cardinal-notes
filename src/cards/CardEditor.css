@@ -132,7 +132,8 @@
 .card-range input { width: 76px; }
 .card-range output { min-width: 24px; color: var(--ink); font-variant-numeric: tabular-nums; }
 @media (pointer: coarse) {
-  .card-main-tools, .card-tool-bar.object-toolbar { --tool-size: clamp(36px, (100cqi - 56px) / 11, 44px); }
+  .card-main-tools { --tool-size: clamp(36px, (100cqi - 58px) / 12, 44px); }
+  .card-tool-bar.object-toolbar { --tool-size: clamp(36px, (100cqi - 56px) / 11, 44px); }
   .card-colors button, .card-custom { width: 32px; }
   .card-colors span, .card-custom::before { width: 20px; height: 20px; }
 }
@@ -263,4 +264,10 @@
 }
 .card-editor:has(.snap-hit) .geometry-handle[data-end]:active::after {
   background: var(--focus); border-color: white; box-shadow: 0 0 0 2px var(--focus);
+}
+
+.link-picker select { max-width: min(230px, 70cqi); }
+.object-panel input[name=label] {
+  width: min(205px, 55cqi); padding: 6px 8px; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--chrome); color: var(--ink);
 }

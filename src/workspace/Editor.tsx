@@ -2,7 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type RefObjec
 import CardWorkspace, { type CardWorkspaceActions } from '../cards/CardWorkspace'
 import { loadCards, type Card } from '../cards/cardStorage'
 import Library, { type LibraryDocument } from '../library/Library'
-import type { PdfRegion, PdfRegionReference } from '../pdf/pdfRegion'
+import type { PdfDestination, PdfLink, PdfRegion } from '../pdf/pdfRegion'
+import type { References, Connection } from '../cards/links'
 import WorkspaceLayout from '../WorkspaceLayout'
 import WorkspaceNavigation from '../WorkspaceNavigation'
 import { usePdfWorkspace } from '../pdf/usePdfWorkspace'
@@ -12,7 +13,7 @@ import type { Page } from './useWorkspaceNavigation'
 import { saveView, showPane, updateTab, pruneDocuments, type DocumentKind } from './workspaceStorage'
 
 const PdfWorkspace = lazy(() => import('../pdf/PdfWorkspace'))
-type RegionTarget = { mode: 'create' } | { mode: 'insert'; cardId: string }
+type RegionTarget = { mode: 'create' } | { mode: 'insert' | 'link' | 'page'; cardId: string; objectId?: string }
   | { mode: 'edit'; cardId: string; id: string; region: PdfRegion }
 
 export default function Editor({
@@ -29,9 +30,10 @@ export default function Editor({
   const { id: workspaceId, layout } = session
   const [selection, setSelection] = useState<{ workspaceId: string; target: RegionTarget } | null>(null)
   const target = selection?.workspaceId === workspaceId ? selection.target : null
-  const [source, setSource] = useState<{ workspaceId: string; region: PdfRegion } | null>(null)
+  const [source, setSource] = useState<{ workspaceId: string; region: PdfDestination } | null>(null)
   const destination = source?.workspaceId === workspaceId ? source.region : null
-  const [references, setReferences] = useState<PdfRegionReference[]>([])
+  const [references, setReferences] = useState<References>({ pdf: [], pairs: [] })
+  const [manual, setManual] = useState<Connection[]>([])
   const [hasUnknownReferences, setHasUnknownReferences] = useState(true)
   const activeCardId = session.card.activeId
   const [cardCatalog, setCardCatalog] = useState<Card[]>([])
@@ -85,7 +87,7 @@ export default function Editor({
     void update(workspaceId, (current) => showPane(current, pane))
   }
 
-  function openPdfSource(region: PdfRegion) {
+  function openPdfSource(region: PdfDestination) {
     revealPane('pdf')
     setTarget(null)
     setSource({ workspaceId, region: { ...region } })
@@ -103,8 +105,19 @@ export default function Editor({
     pdfInput.current?.click()
   }
 
+  function confirmPdfLink(link: PdfLink) {
+    if (!target || (target.mode !== 'link' && target.mode !== 'page')) return
+    const { pdfId, pageNumber } = link
+    const file = pdf.files.find(file => file.id === pdfId)
+    if (!file) return
+    const name = file.name.replace(/\.pdf$/i, '').slice(0, 120)
+    cards.current?.placeLink(target.cardId, link, name + ' · 第 ' + pageNumber + ' 页', target.objectId)
+    revealPane('card')
+    setTarget(null)
+  }
+
   function confirmRegion(region: PdfRegion) {
-    if (!target) return
+    if (!target || target.mode === 'link' || target.mode === 'page') return
     revealPane('card')
     if (target.mode === 'edit') {
       cards.current?.adjustRegion(target.cardId, target.id, target.region, region)
@@ -133,7 +146,8 @@ export default function Editor({
                 onStartSelection={() => setTarget({ mode: 'create' })}
                 onCancelSelection={() => setTarget(null)}
                 onConfirmRegion={confirmRegion}
-                references={references}
+                onConfirmLink={confirmPdfLink}
+                references={references.pdf}
                 onOpenCard={openCard}
               />
             </Suspense>
@@ -146,9 +160,10 @@ export default function Editor({
                 setSource({ workspaceId, region })
                 setTarget({ mode: 'edit', cardId, id, region })
               }}
-              onStartPdfRegion={(cardId) => {
+              onConnectionsChange={setManual}
+              onStartPdfRegion={(cardId, mode, objectId) => {
                 revealPane('pdf')
-                setTarget({ mode: 'insert', cardId })
+                setTarget({ mode, cardId, objectId })
               }}
               tabs={session.card}
               onOpenCard={openCard}
@@ -160,7 +175,9 @@ export default function Editor({
             />
           )}
           overlay={showingEditor && (
-            <WorkspaceNavigation mode={layout.mode} pdf={pdf} activeCardId={activeCardId} references={references}
+            <WorkspaceNavigation mode={layout.mode} pdf={pdf} activeCardId={activeCardId} references={references.pdf}
+              cards={cardCatalog} manual={manual} automatic={references.pairs}
+              onConnection={async (other, add) => { await cards.current?.setConnection(activeCardId, other, add) }}
               hasUnknownReferences={hasUnknownReferences} onImport={selectPdfFiles} onOpenPdf={openPdf}
               onOpenCard={openCard} />
           )}
@@ -174,7 +191,7 @@ export default function Editor({
           void pdf.importFiles(files, showingEditor)
         }} />
       {page === 'library' && (
-        <Library files={pdf.files} cards={cardCatalog} references={references} hasUnknownReferences={hasUnknownReferences}
+        <Library files={pdf.files} cards={cardCatalog} references={references.pdf} hasUnknownReferences={hasUnknownReferences}
           loading={pdf.loading} importDisabled={pdf.loading || pdf.importing} onImport={selectPdfFiles}
           importStatus={pdf.importing ? '正在导入 PDF…' : pdf.notice} pdfErrors={pdf.errors}
           onOpenDocument={(document) => {

@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type PointerEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { attachPdfPinch } from './pdfPinch'
 import { READING_CHECKPOINT, type PdfView } from '../workspace/workspaceStorage'
 import WorkspaceIcon from '../WorkspaceIcon'
 import { AnnotationEditorType, AnnotationMode } from 'pdfjs-dist/legacy/build/pdf.mjs'
@@ -6,10 +8,11 @@ import { EventBus, LinkTarget, PDFFindController, PDFLinkService, PDFViewer, typ
 import 'pdfjs-dist/legacy/web/pdf_viewer.css'
 import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api'
 import { acquirePdfDocument, pdfAssetUrl } from './pdfDocument'
-import type { PdfRegion, PdfRegionMode, PdfRegionReference } from './pdfRegion'
+import type { PdfLink, PdfDestination, PdfRegion, PdfRegionMode, PdfRegionReference } from './pdfRegion'
 import PdfRegionMarks from './PdfRegionMarks'
 import PdfViewerTools from './PdfViewerTools'
 import './pdfViewer.css'
+import { pdfPageGeometry } from './pdfRegionGeometry'
 import { usePdfRegionSelection } from './usePdfRegionSelection'
 
 export type PdfViewerSession = { viewer: PDFViewer; document: PDFDocumentProxy; links: PDFLinkService }
@@ -24,8 +27,9 @@ type PdfViewerReaderProps = {
   onStartSelection: () => void
   onCancelSelection: () => void
   onConfirmRegion: (region: PdfRegion) => void
+  onConfirmLink: (link: PdfLink) => void
   references: PdfRegionReference[]
-  destination: PdfRegion | null
+  destination: PdfDestination | null
   onOpenCard: (cardId: string) => void
 }
 
@@ -38,10 +42,11 @@ function tapAction(event: PointerEvent<HTMLButtonElement>, action: () => void) {
 }
 
 export default function PdfViewerReader({
-  id, workspaceId, initialView, onReadingChange, selectionMode, editingRegion, onStartSelection, onCancelSelection, onConfirmRegion, references, destination, onOpenCard,
+  id, workspaceId, initialView, onReadingChange, selectionMode, editingRegion, onStartSelection, onCancelSelection, onConfirmRegion, onConfirmLink, references, destination, onOpenCard,
 }: PdfViewerReaderProps) {
   const container = useRef<HTMLDivElement>(null)
   const viewerRef = useRef<PDFViewer | null>(null)
+  const [pageNumber, setPageNumber] = useState(1)
   const [scale, setScale] = useState<number | null>(null)
   const [session, setSession] = useState<PdfViewerSession | null>(null)
   const ready = session !== null
@@ -73,6 +78,7 @@ export default function PdfViewerReader({
     const viewer = new PDFViewer(options)
     viewerRef.current = viewer
     links.setViewer(viewer)
+    attachPdfPinch(element, viewer, signal)
 
     const { view: saved, destination: initialDestination } = initial.current
     const savedScale = saved?.scale ?? 'page-width'
@@ -133,6 +139,7 @@ export default function PdfViewerReader({
       if (saved?.rotation) viewer.pagesRotation = saved.rotation
       viewer.currentScaleValue = String(savedScale)
     }, { signal })
+    eventBus.on('pagechanging', ({ pageNumber }: { pageNumber: number }) => setPageNumber(pageNumber), { signal })
     eventBus.on('scalechanging', ({ scale }: { scale: number }) => setScale(scale), { signal })
     eventBus.on('pagerendered', ({ error, pageNumber }: { error?: Error; pageNumber: number }) => {
       if (error) setError(`无法显示第 ${pageNumber} 页。`)
@@ -198,7 +205,57 @@ export default function PdfViewerReader({
     }
   }, [id, workspaceId])
 
-  const { region, outline } = usePdfRegionSelection(id, selectionMode, container, viewerRef, editingRegion, ready)
+  const pickingPage = selectionMode === 'page'
+  const pickingPoint = selectionMode === 'link'
+  const drawing = pickingPage || pickingPoint ? null : selectionMode
+  const confirmPoint = useEffectEvent(onConfirmLink)
+
+  useEffect(() => {
+    const surface = container.current
+    if (!pickingPoint || !session || !surface) return
+    const controller = new AbortController()
+    const { signal } = controller
+    // Keep the exact PDF coordinate from pointer-down, but only commit a tap.
+    // Native scrolling, a second finger or a drag disqualifies the gesture.
+    let tap: { pointer: number; left: number; top: number; link: PdfLink } | undefined
+    const cancel = () => { tap = undefined }
+    function checkMotion(event: globalThis.PointerEvent) {
+      if (tap?.pointer !== event.pointerId) return
+      const tolerance = event.pointerType === 'touch' ? 8 : 4
+      if (Math.hypot(event.clientX - tap.left, event.clientY - tap.top) > tolerance) cancel()
+    }
+    surface.addEventListener('pointerdown', event => {
+      cancel()
+      if (!event.isPrimary || event.button !== 0 || !(event.target instanceof Element)) return
+      const pageNumber = Number(event.target.closest<HTMLElement>('.page[data-page-number]')?.dataset.pageNumber)
+      if (!pageNumber) return
+      const geometry = pdfPageGeometry(session.viewer, pageNumber)
+      if (!geometry) return
+      const { bounds, viewport } = geometry
+      const { clientX: left, clientY: top, pointerId: pointer } = event
+      if (left < bounds.left || left > bounds.right || top < bounds.top || top > bounds.bottom) return
+      const [x,y] = viewport.convertToPdfPoint(
+        (left - bounds.left) * viewport.width / bounds.width,
+        (top - bounds.top) * viewport.height / bounds.height,
+      )
+      tap = { pointer, left, top, link: { kind: 'position', pdfId: id, pageNumber, x, y } }
+      surface.setPointerCapture(pointer)
+    }, { capture: true, signal })
+    surface.addEventListener('pointermove', checkMotion, { signal })
+    surface.addEventListener('pointerup', event => {
+      checkMotion(event)
+      if (tap?.pointer !== event.pointerId) return
+      const { link } = tap
+      cancel()
+      confirmPoint(link)
+    }, { signal })
+    for (const name of ['scroll', 'pointercancel', 'lostpointercapture', 'contextmenu']) {
+      surface.addEventListener(name, cancel, { signal })
+    }
+    return () => controller.abort()
+  }, [pickingPoint, session, id])
+
+  const { region, outline } = usePdfRegionSelection(id, drawing, container, viewerRef, editingRegion, ready)
 
   function confirm(region: PdfRegion) {
     // A touch release can be followed by a synthesized click.
@@ -228,13 +285,16 @@ export default function PdfViewerReader({
           </button>
         </div>
         <button type="button" className="tool-button selection-tool" aria-label="选区" title="选区"
-          disabled={!ready} aria-pressed={selectionMode !== null} onClick={onStartSelection}>
+          disabled={!ready} aria-pressed={drawing !== null} onClick={onStartSelection}>
           <WorkspaceIcon name="select" />
           <span>选区</span>
         </button>
         {selectionMode && (
           <div className="selection-actions">
-            {region ? (
+            {pickingPage ? (
+              <button type="button" className="text-button primary-tool" disabled={!ready}
+                onClick={() => onConfirmLink({ kind: 'page', pdfId: id, pageNumber: viewerRef.current!.currentPageNumber })}>链接第 {pageNumber} 页</button>
+            ) : region ? (
               <button
                 type="button"
                 className="text-button primary-tool"
@@ -243,24 +303,24 @@ export default function PdfViewerReader({
               >
                 {selectionMode === 'create' ? '创建 Card' : selectionMode === 'edit' ? '确认修改' : '插入当前 Card'}
               </button>
-            ) : <span role="status">在单页内拖动选区</span>}
+            ) : <span role="status">{pickingPoint ? '点选 PDF 上的位置' : '在单页内拖动选区'}</span>}
             <button
               type="button"
               className="text-button"
               onClick={onCancelSelection}
               onPointerUp={(event) => tapAction(event, onCancelSelection)}
             >
-              取消选区
+              {pickingPage || pickingPoint ? '取消链接' : '取消选区'}
             </button>
           </div>
         )}
         {error ? <span role="alert">{error}</span> : !ready && <span role="status">正在打开 PDF…</span>}
       </div>
-      {session && <PdfViewerTools session={session} selecting={selectionMode !== null} />}
+      {session && <PdfViewerTools session={session} selecting={drawing !== null} />}
       <div className="pdf-scroll-area">
         <div
           className="pdf-scroll"
-          data-selecting={selectionMode ? '' : undefined}
+          data-selecting={pickingPage ? undefined : selectionMode || undefined}
           ref={container}
           role="region"
           aria-label="PDF 页面"
@@ -277,10 +337,10 @@ export default function PdfViewerReader({
           viewerRef={viewerRef}
           onOpenCard={onOpenCard}
         />
-        {outline && <div className="pdf-region-outline" style={outline} aria-hidden="true">
+        {outline && createPortal(<div className="pdf-region-outline" style={outline.style} aria-hidden="true">
           {selectionMode === 'edit' && [0, 50, 100].flatMap(x => [0, 50, 100].map(y =>
             x === 50 && y === 50 ? null : <i key={x + '-' + y} style={{ left: x + '%', top: y + '%' }} />))}
-        </div>}
+        </div>, outline.host)}
       </div>
     </div>
   )

@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useState, type RefObject } from 'react'
 import type { PDFViewer } from 'pdfjs-dist/legacy/web/pdf_viewer.mjs'
-import type { PdfRegion, PdfRegionReference } from './pdfRegion'
-import { pdfPageGeometry, projectPdfRegion, type PdfPageGeometry } from './pdfRegionGeometry'
+import type { PdfDestination, PdfRegion, PdfRegionReference } from './pdfRegion'
+import { createPortal } from 'react-dom'
+import { pageOverlay, pdfPageGeometry, projectPdfRegion } from './pdfRegionGeometry'
 
 type Marker = { key: string; region: PdfRegion; cards: Map<string, string> }
-type Position = ReturnType<typeof projectPdfRegion>
+type Position = NonNullable<ReturnType<typeof pageOverlay>>
 type PositionedMarker = { marker: Marker; position: Position }
 
 type Props = {
   references: PdfRegionReference[]
-  destination: PdfRegion | null
+  destination: PdfDestination | null
   ready: boolean
   selecting: boolean
   surfaceRef: RefObject<HTMLDivElement | null>
@@ -23,6 +24,7 @@ export default function PdfRegionMarks({
   const markers = useMemo(() => {
     const grouped = new Map<string, Marker>()
     for (const { cardId, cardTitle, region } of references) {
+      if ('kind' in region) continue
       const { pageNumber, xMin, yMin, xMax, yMax } = region
       const key = [pageNumber, xMin, yMin, xMax, yMax].join(':')
       let marker = grouped.get(key)
@@ -44,6 +46,11 @@ export default function PdfRegionMarks({
     setHighlight(null)
     if (!destination || !ready || !surface || !viewer) return
 
+    if ('kind' in destination && destination.kind === 'page') {
+      viewer.scrollPageIntoView({ pageNumber: destination.pageNumber })
+      return
+    }
+    const target = destination
     const controller = new AbortController()
     let done = false
     let timeout: number | undefined
@@ -52,13 +59,20 @@ export default function PdfRegionMarks({
       const geometry = pdfPageGeometry(viewer!, destination!.pageNumber)
       if (!geometry) return false
       done = true
-      const rect = projectPdfRegion(destination!, geometry, surface!.getBoundingClientRect())
+      // Only a crop owns a permanent rectangle. A point gets a transient
+      // highlight with a fixed screen size, even at a different zoom.
+      const radius = 12 / geometry.viewport.scale
+      const focus = 'kind' in target ? {
+        pdfId: target.pdfId, pageNumber: target.pageNumber, rotation: geometry.viewport.rotation,
+        xMin: target.x-radius, xMax: target.x+radius, yMin: target.y-radius, yMax: target.y+radius,
+      } : target
+      const rect = projectPdfRegion(focus, geometry, surface!.getBoundingClientRect())
       surface!.scrollBy({
         left: rect.left + rect.width / 2 - surface!.clientWidth / 2,
         top: rect.top + rect.height / 2 - surface!.clientHeight / 2,
         behavior: 'instant',
       })
-      setHighlight(destination)
+      setHighlight(focus)
       timeout = window.setTimeout(() => setHighlight(null), 3200)
       return true
     }
@@ -86,52 +100,32 @@ export default function PdfRegionMarks({
 
     const controller = new AbortController()
     const { signal } = controller
-    let frame = 0
+    const pages = new Set([...markers.values()].map(({ region }) => region.pageNumber))
+    if (highlight) pages.add(highlight.pageNumber)
     function refresh() {
-      frame = 0
-      const origin = surface!.getBoundingClientRect()
-      const geometries = new Map<number, PdfPageGeometry | undefined>()
-      function project(region: PdfRegion) {
-        if (!geometries.has(region.pageNumber)) {
-          geometries.set(region.pageNumber, pdfPageGeometry(viewer!, region.pageNumber))
-        }
-        const geometry = geometries.get(region.pageNumber)
-        if (!geometry || geometry.bounds.bottom < origin.top || geometry.bounds.top > origin.bottom) return null
-        const rect = projectPdfRegion(region, geometry, origin)
-        if (rect.top + rect.height <= 0 || rect.top >= origin.height ||
-            rect.left + rect.width <= 0 || rect.left >= origin.width) return null
-        return rect
-      }
-      setVisible([...markers.values()].flatMap((marker) => {
-        const position = project(marker.region)
+      setVisible([...markers.values()].flatMap(marker => {
+        const position = pageOverlay(viewer!, marker.region)
         return position ? [{ marker, position }] : []
       }))
-      setHighlightPosition(highlight ? project(highlight) : null)
+      setHighlightPosition(highlight && pageOverlay(viewer!, highlight))
     }
-    function schedule() {
-      if (!frame) frame = requestAnimationFrame(refresh)
+    function renderPage({ pageNumber }: { pageNumber: number }) {
+      if (pages.has(pageNumber)) refresh()
     }
-
-    surface.addEventListener('scroll', schedule, { signal })
-    for (const name of ['scalechanging', 'rotationchanging', 'pagerendered', 'pagesloaded']) {
-      viewer.eventBus.on(name, schedule, { signal })
-    }
-    const resize = new ResizeObserver(schedule)
-    resize.observe(surface)
+    // PDF.js replaces canvas wrappers as pages leave and reenter its buffer.
+    viewer.eventBus.on('pagerender', renderPage, { signal })
+    viewer.eventBus.on('pagerendered', renderPage, { signal })
+    viewer.eventBus.on('rotationchanging', refresh, { signal })
     refresh()
-    return () => {
-      controller.abort()
-      resize.disconnect()
-      cancelAnimationFrame(frame)
-    }
+    return () => controller.abort()
   }, [markers, highlight, ready, surfaceRef, viewerRef])
 
   const choices = chooser && !selecting ? markers.get(chooser)?.cards : undefined
 
   return (
     <>
-      {visible.map(({ marker, position }) => (
-        <div key={marker.key} className="pdf-history-mark" style={position}>
+      {visible.map(({ marker, position }) => createPortal(
+        <div className="pdf-history-mark" style={position.style}>
           {!selecting && (
             <button
               type="button"
@@ -148,9 +142,11 @@ export default function PdfRegionMarks({
               ↗
             </button>
           )}
-        </div>
+        </div>, position.host, marker.key
       ))}
-      {highlightPosition && <div className="pdf-jump-highlight" style={highlightPosition} aria-hidden="true" />}
+      {highlightPosition && createPortal(
+        <div className="pdf-jump-highlight" style={highlightPosition.style} aria-hidden="true" />, highlightPosition.host
+      )}
       {choices && choices.size > 1 && (
         <div className="pdf-history-choices" role="group" aria-label="引用此选区的 Card">
           {[...choices].map(([id, title]) => (

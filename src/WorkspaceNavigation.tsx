@@ -1,4 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { connectedIds, type Connection } from './cards/links'
+import type { Card } from './cards/cardStorage'
 import type { PdfRegionReference } from './pdf/pdfRegion'
 import type { PdfFile } from './pdf/pdfStorage'
 import WorkspaceIcon from './WorkspaceIcon'
@@ -152,9 +154,31 @@ function PdfNavigation({
   )
 }
 
+type ConnectionsProps = {
+  cards: Card[]
+  manual: Connection[]
+  automatic: Connection[]
+  onConnection: (other: string, add: boolean) => Promise<void>
+}
+
+function ConnectionSection({ title, count, children }: { title: string; count?: number; children: ReactNode }) {
+  const [open, setOpen] = useState(true)
+  const id = useId()
+  return <div className="connection-section">
+    <button className="edge-nav-row connection-title" aria-expanded={open} aria-controls={id}
+      aria-label={title} onClick={() => setOpen(!open)}>
+      <WorkspaceIcon name={open ? 'down' : 'right'} />
+      <span className="edge-nav-label">{title}</span>
+      {count !== undefined && <span className="edge-nav-state">{count}</span>}
+    </button>
+    <div id={id} hidden={!open}>{children}</div>
+  </div>
+}
+
 function LinkedCardNavigation({
   files, activePdfId, activeCardId, references, hasUnknownReferences, onOpenCard,
-}: {
+  cards: catalog, manual, automatic, onConnection,
+}: ConnectionsProps & {
   files: PdfFile[]
   activePdfId: string
   activeCardId: string
@@ -164,6 +188,17 @@ function LinkedCardNavigation({
 }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const groupId = useId()
+  const [error, setError] = useState('')
+  const saved = connectedIds(manual, activeCardId)
+  const linkedIds = connectedIds(automatic, activeCardId)
+  const others = catalog.filter(c => c.id !== activeCardId)
+  const related = others.filter(c => saved.has(c.id) || linkedIds.has(c.id))
+  const available = others.filter(c => !saved.has(c.id))
+  async function change(other: string, add: boolean) {
+    setError('')
+    try { await onConnection(other, add) }
+    catch { setError('未能保存关联，请重试。') }
+  }
   const ordered = [...files].sort((a, b) => Number(b.id === activePdfId) - Number(a.id === activePdfId))
   const linked = new Map<string, Map<string, string>>()
   for (const { cardId, cardTitle, region } of references) {
@@ -174,7 +209,34 @@ function LinkedCardNavigation({
 
   return (
     <div className="edge-nav-body linked-card-groups">
-      {!ordered.length && <p className="edge-nav-empty">打开 PDF 后可查看关联的 Card</p>}
+      <ConnectionSection title="Card Connections" count={related.length}>
+        {!activeCardId ? <p className="edge-nav-empty">请先打开 Card</p> : <>
+          <select className="connection-add" aria-label="手动添加关联" value="" disabled={!available.length}
+            onChange={event => void change(event.target.value, true)}>
+            <option value="" disabled>{available.length ? '＋ 添加关联 Card' : '没有可添加的 Card'}</option>
+            {available.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
+          </select>
+          {error && <p role="alert" className="edge-nav-notice">{error}</p>}
+          <ul className="edge-nav-list">
+            {related.map(({ id, title }) => {
+              const auto = linkedIds.has(id)
+              const reason = auto ? '请先删除两张 Card 之间的所有链接' : hasUnknownReferences ? '正在确认关联' : '解除关联'
+              return <li key={id} className="connection-row">
+                <button className="edge-nav-row" title={title} onClick={() => onOpenCard(id)}>
+                  <WorkspaceIcon name="card" /><span className="edge-nav-label">{title}</span>
+                </button>
+                <span className="edge-nav-state">{auto ? saved.has(id) ? '手动 + Link' : 'Link' : '手动'}</span>
+                <button className="tool-button" title={reason} aria-label={'解除关联 ' + title}
+                  disabled={auto || hasUnknownReferences} onClick={() => void change(id, false)}>
+                  <WorkspaceIcon name={auto ? 'link' : 'close'} />
+                </button>
+              </li>
+            })}
+          </ul>
+          {!related.length && <p className="edge-nav-empty">{hasUnknownReferences ? '正在确认关联…' : '当前 Card 没有关联'}</p>}
+        </>}
+      </ConnectionSection>
+      {!!ordered.length && <ConnectionSection title="PDF Connections">
       {ordered.length > 0 && hasUnknownReferences && (
         <p className="edge-nav-notice" role="status">部分 PDF 引用尚未确认。</p>
       )}
@@ -211,13 +273,14 @@ function LinkedCardNavigation({
           </div>
         )
       })}
+      </ConnectionSection>}
     </div>
   )
 }
 
 export default function WorkspaceNavigation({
-  mode, pdf, activeCardId, references, hasUnknownReferences, onImport, onOpenPdf, onOpenCard,
-}: {
+  mode, pdf, activeCardId, references, hasUnknownReferences, onImport, onOpenPdf, onOpenCard, ...connections
+}: ConnectionsProps & {
   mode: WorkspaceMode
   pdf: Pick<import('./pdf/usePdfWorkspace').PdfWorkspaceState, 'files' | 'openFiles' | 'activeId' | 'loading' | 'importing'>
   activeCardId: string
@@ -248,7 +311,7 @@ export default function WorkspaceNavigation({
       {mode !== 'pdf' && (
         <EdgeNavigation side="cards" title="Linked Cards" icon="link" state={state} setState={setState}>
           {(afterSelect) => (
-            <LinkedCardNavigation files={pdf.openFiles} activePdfId={pdf.activeId} activeCardId={activeCardId}
+            <LinkedCardNavigation {...connections} files={pdf.openFiles} activePdfId={pdf.activeId} activeCardId={activeCardId}
               references={references} hasUnknownReferences={hasUnknownReferences}
               onOpenCard={(id) => { onOpenCard(id); afterSelect() }} />
           )}

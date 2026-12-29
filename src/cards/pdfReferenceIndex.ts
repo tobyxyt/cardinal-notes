@@ -1,12 +1,13 @@
+import { linkOf, validTarget, type Source } from './links'
 import type { NoteObject } from '../editor'
 import { datasetKey } from '../dataset'
 import type { PdfRegion } from '../pdf/pdfRegion'
-import { readPdfObjects, waitForCanvasSaves } from './canvasPersistence'
+import { readReferenceObjects, waitForCanvasSaves } from './canvasPersistence'
 
 // A cache entry exists only after reading committed records with no editor holding
 // the shared lock. Each editor invalidates it before the editor can start writing.
 // Participating tabs must run this protocol; the cache doesn't cover external DB writers.
-export const REFERENCE_INDEX_PREFIX = datasetKey('pdf-reference-index:v2:')
+export const REFERENCE_INDEX_PREFIX = datasetKey('pdf-reference-index:v3:')
 const indexKey = (key: string) => REFERENCE_INDEX_PREFIX + key
 const writerLock = (key: string) => datasetKey('pdf-reference-writer:' + key)
 export const REFERENCE_CHANGE = datasetKey('pdf-region-changes')
@@ -25,10 +26,26 @@ export function validRegion(value: unknown): value is PdfRegion {
     [xMin, yMin, xMax, yMax].every(Number.isFinite) && xMax > xMin && yMax > yMin
 }
 
-function readIndex(key: string): PdfRegion[] | undefined {
+export function sourcesIn(objects: readonly NoteObject[]): Source[] {
+  const sources: Source[] = []
+  for (const object of objects) {
+    const region = regionIn(object)
+    if (region) sources.push(region)
+    const link = linkOf(object)
+    if (link) sources.push(link)
+  }
+  return sources
+}
+
+async function savedSources(key: string): Promise<Source[]> {
+  const { objects, links } = await readReferenceObjects(key)
+  return [...objects.flatMap(record => regionIn(record) ?? []), ...links]
+}
+
+function readIndex(key: string): Source[] | undefined {
   try {
     const cached: unknown = JSON.parse(localStorage.getItem(indexKey(key)) ?? 'null')
-    if (Array.isArray(cached) && cached.every(validRegion)) return cached
+    if (Array.isArray(cached) && cached.every(s => validTarget(s) || validRegion(s))) return cached
   } catch {
     // Missing, unreadable and malformed entries all require a source read.
   }
@@ -42,24 +59,24 @@ export function readReferences(key: string, signal: AbortSignal) {
   return navigator.locks.request(writerLock(key), { ifAvailable: true }, async (lock) => {
     if (signal.aborted) return null
     const cached = lock && readIndex(key)
-    if (cached) return { regions: cached, editing: false }
+    if (cached) return { sources: cached, editing: false }
 
-    const regions = (await readPdfObjects(key)).flatMap((record) => regionIn(record) ?? [])
+    const sources = await savedSources(key)
     if (signal.aborted) return null
     if (lock) {
       try {
-        localStorage.setItem(indexKey(key), JSON.stringify(regions))
+        localStorage.setItem(indexKey(key), JSON.stringify(sources))
       } catch {
         // An unavailable or full cache must not affect the source or the result.
       }
     }
-    return { regions, editing: !lock }
+    return { sources, editing: !lock }
   })
 }
 
 export function readSettledReferences(key: string) {
   return navigator.locks.request(writerLock(key), { signal: AbortSignal.timeout(5000) }, async () => {
-    return (await readPdfObjects(key)).flatMap((record) => regionIn(record) ?? [])
+    return (await savedSources(key)).filter(s => 'pdfId' in s)
   }).catch((cause) => {
     if (cause instanceof DOMException && cause.name === 'TimeoutError') {
       throw new Error('Card 画布仍在保存，请稍后重试。')

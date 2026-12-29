@@ -20,7 +20,7 @@ export class InkTiles {
   private offsetY = 0
 
   constructor(group: IBranch, private objectFor: (node: IUI) => NoteObject | undefined,
-              private editing: () => boolean) {
+              private editing: () => boolean, private transparentBase: boolean) {
     const original = group.__renderBranch!.bind(group)
     group.__renderBranch = (canvas, options) => {
       // Only intercept the screen pass. Keep hit tests, exports and live transforms native.
@@ -63,13 +63,17 @@ export class InkTiles {
       const margin = (pad + 1) / factor
       const batches = new Map<string, Batch>()
       let layer = 0, used = 0
+      // Card paper lives behind a transparent canvas. In its first ink run,
+      // source-over and multiply can share the same tile in document order.
+      // Above other objects, only consecutive multiply strokes can be grouped.
+      let multiply = false
       const flush = () => {
         if (!batches.size) return
         const ctx = canvas.context as unknown as CanvasRenderingContext2D
         ctx.save()
         ctx.resetTransform()
         ctx.globalAlpha = 1
-        ctx.globalCompositeOperation = 'source-over'
+        ctx.globalCompositeOperation = multiply ? 'multiply' : 'source-over'
         const step = ratio / factor
         for (const [key, batch] of batches) {
           const tile = this.getTile(key, batch, factor, left, top)
@@ -91,14 +95,30 @@ export class InkTiles {
       for (const child of group.children) {
         const node = child as IUI
         const obj = this.objectFor(node)
-        if (obj?.type !== 'ink' || node.blendMode !== 'normal' || node.__hasComplex ||
-            used >= maxTiles) {
+        // Cache stable content below ink together with the strokes, so a
+        // document starting with a PDF crop doesn't split every marker run.
+        // Leave placeholders and loading images native until pixels are ready.
+        const bitmap = obj?.type === 'image' || obj?.type === 'pdf-region'
+        const fill = node.__.fill
+        const base = this.transparentBase && layer === 0 &&
+          (!bitmap || (Array.isArray(fill) && fill[0]?.image?.ready))
+        const marker = node.blendMode === 'multiply' && obj?.data.nib === 'highlighter'
+        const supported = marker || node.blendMode === 'normal' || node.blendMode === 'pass-through'
+        if (!obj || (!base && obj.type !== 'ink') || !supported || node.__hasComplex || used >= maxTiles) {
           flush()
           layer++
           this.native(node, canvas, options)
           continue
         }
         if (!node.__worldOpacity) continue
+        const composite = marker && !base
+        if (multiply !== composite) {
+          if (batches.size) {
+            flush()
+            layer++
+          }
+          multiply = composite
+        }
         // Include all ink in a touched tile, even outside the dirty rectangle.
         const b = node.__world
         const x0 = Math.max(minX, col(b.x-margin)), x1 = Math.min(maxX, col(b.x+b.width+margin))

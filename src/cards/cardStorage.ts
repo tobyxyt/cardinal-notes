@@ -1,3 +1,4 @@
+import type { Connection } from './links'
 import { datasetKey } from '../dataset'
 import { deleteCanvas } from './canvasPersistence'
 import { forgetReferenceIndex } from './pdfReferenceIndex'
@@ -11,6 +12,7 @@ export type Card = {
 export type CardListState = {
   items: Card[]
   activeId: string
+  connections?: Connection[]
   pendingDeletes: string[]
 }
 

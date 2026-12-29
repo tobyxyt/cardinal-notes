@@ -18,7 +18,7 @@ import type { FingerDrag, Viewport } from './input.js'
 import { imageObject, inkObject, textObject, type TextData } from './objects.js'
 import { builtInTools } from './tools.js'
 
-export interface EditorOptions { document?: NoteDocument; tool?: string; infinite?: boolean; externalPaper?: boolean; selectionColor?: string }
+export interface EditorOptions { activateLink?: (data: ObjectData) => boolean; document?: NoteDocument; tool?: string; infinite?: boolean; externalPaper?: boolean; selectionColor?: string }
 export interface EditorSnapshot {
   readonly tool: string
   readonly color: string
@@ -59,7 +59,7 @@ export class NoteEditor {
   private app: App
   private stage = new Group()
   private content = new Group({ hitSelf: false })
-  private tiles = new InkTiles(this.content, node => this.getNodeObject(node), () => this.dirty.size > 0)
+  private tiles: InkTiles
   private paper = new Rect({ fill: '#fffefa', stroke: '#c4c5c0', strokeWidth: 1, hittable: false })
   private history: History<NoteDocument>
   private input: ReturnType<typeof attachInput>
@@ -86,6 +86,7 @@ export class NoteEditor {
   private angleMagnet?: ReturnType<typeof rotationSnap>
   private hasLinks = false
   private previewedLinks = new Set<string>()
+  private previewingShape = false
   private resizePreviews = new Map<IUI, { shape: IUI; opacity: IUI['opacity'] }>()
   private shapeStyles = new Map<string, ObjectData>()
   private textInput?: ReturnType<typeof openText>
@@ -101,11 +102,14 @@ export class NoteEditor {
   private viewport: Viewport = { x: 0, y: 0, zoom: 1 }
   private preview?: Mounted
   private dirty = new Set<string>()
+  private activateLink?: EditorOptions['activateLink']
   private restoreHost: () => void
   private destroyed = false
   private observer?: EditorObserver
 
   constructor(private host: HTMLElement, options: EditorOptions = {}) {
+    this.activateLink = options.activateLink
+    this.tiles = new InkTiles(this.content, node => this.getNodeObject(node), () => this.dirty.size > 0 || this.previewingShape, !!options.externalPaper)
     this.overlay = new SnapOverlay(host)
     this.finite = !options.infinite
     this.pencil=new PencilLayer(host)
@@ -154,11 +158,10 @@ export class NoteEditor {
         beforeEditInner: ({ target }) => {
           if (this.tool !== 'select') return false
           const object = this.getNodeObject(target)
+          if (object && this.activateLink?.(object.data)) return false
           const definition = this.nodes.get(this.ids.get(target) ?? '')?.definition
           if (object && definition?.activate) {
-            definition.activate(structuredClone(object), { updateData: data => {
-              if (this.nodes.has(object.id)) this.updateObject(object.id, { data })
-            } })
+            this.editObject(object.id)
             return false
           }
           if (object?.type === 'text') this.startText(this.press, object)
@@ -546,8 +549,15 @@ export class NoteEditor {
     const time = performance.now()
     const repeat = this.lastTap && this.lastTap.id === object?.id && time - this.lastTap.time < 400
     this.lastTap = object ? { id: object.id, time } : undefined
+    if (this.tool === 'select' && repeat && object && this.activateLink?.(object.data)) {
+      this.lastTap = undefined
+      return
+    }
     if (this.tool === 'text' || this.tool === 'select' && repeat && object?.type === 'text') {
       this.startText(point, object?.type === 'text' ? object : undefined)
+    } else if (repeat && object && this.tool === 'select' && this.nodes.get(object.id)?.definition?.activate) {
+      this.lastTap = undefined
+      this.editObject(object.id)
     } else this.choose(hit)
   }
 
@@ -640,6 +650,11 @@ export class NoteEditor {
   editObject(id: string) {
     const entry = this.nodes.get(id)
     if (entry?.object.type === 'text') this.startText(undefined, entry.object)
+    else if (entry?.definition?.activate) {
+      entry.definition.activate(structuredClone(entry.object), { updateData: data => {
+        if (this.nodes.has(id)) this.updateObject(id, { data })
+      } })
+    }
   }
 
   textWidth(id: string) {
@@ -661,6 +676,7 @@ export class NoteEditor {
   previewGeometry(id: string, preview?: NoteObject) {
     const entry = this.nodes.get(id)
     if (!entry || !isGeometry(entry.object.type)) return
+    this.previewingShape = !!preview
     const value = preview ?? entry.object
     entry.definition?.update?.(entry.node, value)
     entry.node.set(value.transform)
@@ -848,6 +864,7 @@ export class NoteEditor {
   }
 
   private changed() {
+    this.previewingShape = false
     this.revision++
     this.reconcile()
     this.followConnections()

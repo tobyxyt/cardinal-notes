@@ -107,6 +107,7 @@
   inset: 0;
   overflow: auto;
   overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
 }
 
 .pdf-scroll-area {
@@ -118,6 +119,10 @@
   touch-action: none;
   cursor: crosshair;
   user-select: none;
+}
+
+.pdf-scroll[data-selecting=link] {
+  touch-action: pan-x pan-y;
 }
 
 .pdf-scroll[data-selecting] .textLayer {
@@ -145,7 +150,7 @@
 }
 
 .pdf-history-mark {
-  z-index: 1;
+  z-index: 5;
   border: 1px solid color-mix(in srgb, var(--focus) 55%, transparent);
   background: color-mix(in srgb, var(--focus) 6%, transparent);
 }
@@ -154,28 +159,45 @@
   position: absolute;
   top: 0;
   right: 0;
+  transform: translate(50%, -50%);
   pointer-events: auto;
   touch-action: manipulation;
-  width: 22px;
-  height: 22px;
+  width: 28px;
+  height: 28px;
   padding: 0;
-  border: 1px solid var(--focus);
-  border-radius: 3px;
-  background: var(--chrome);
-  color: var(--accent);
-  line-height: 1;
+  border: none;
+  background: transparent;
+  color: transparent;
+  cursor: pointer;
 }
 
-@media (pointer: coarse) {
-  .pdf-history-open {
-    width: 30px;
-    height: 30px;
-  }
+.pdf-history-open::before {
+  content: '';
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--focus);
+  box-shadow: 0 0 0 1px white;
+}
+
+@media (pointer: fine) {
+  .pdf-history-open { width: 14px; height: 14px; }
+  .pdf-history-open:is(:hover, :focus-visible) { width: 22px; height: 22px; }
+}
+.pdf-history-open:is(:hover, :focus-visible)::before { display: none; }
+.pdf-history-open:is(:hover, :focus-visible) {
+  background: var(--surface);
+  color: var(--accent);
+  border: 1px solid var(--focus);
+  border-radius: 50%;
 }
 
 .pdf-region-outline,
 .pdf-jump-highlight {
-  z-index: 2;
+  z-index: 6;
 }
 
 .pdf-jump-highlight {
@@ -185,7 +207,7 @@
 
 .pdf-history-choices {
   position: absolute;
-  z-index: 3;
+  z-index: 7;
   top: 8px;
   right: 16px;
   display: flex;

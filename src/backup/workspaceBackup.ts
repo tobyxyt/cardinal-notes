@@ -1,5 +1,6 @@
 import { BlobReader, BlobWriter, TextReader, ZipReader, ZipWriter, type FileEntry } from '@zip.js/zip.js'
 import { CARD_LIST_SUFFIX, loadCards, type CardListState } from '../cards/cardStorage'
+import { validLinkData, validTarget, type Connection } from '../cards/links'
 import { validRegion } from '../cards/pdfReferenceIndex'
 import { geometryObjects } from '../editor/geometry'
 import { imageObject, inkObject, textObject } from '../editor/objects'
@@ -25,6 +26,7 @@ type Manifest = {
   version: number
   workspaces: WorkspaceData
   cards: { id: string; title: string; canvas: boolean }[]
+  connections?: Connection[]
   pdfs: PdfFile[]
   library: LibraryData
 }
@@ -53,6 +55,18 @@ function checkManifest(value: unknown): Manifest {
     check(card && typeof card.id === 'string' && UUID.test(card.id) && !cards.has(card.id) &&
       typeof card.title === 'string' && card.title.trim() && typeof card.canvas === 'boolean', 'Card 清单无效或存在重复 ID。')
     cards.add(card.id)
+  }
+
+  if (manifest.connections !== undefined) {
+    check(Array.isArray(manifest.connections), 'Card 关联清单无效。')
+    const seen = new Set<string>()
+    for (const pair of manifest.connections) {
+      check(Array.isArray(pair) && pair.length === 2 && pair[0] !== pair[1] &&
+        pair.every(id => cards.has(id)), 'Card 关联目标无效。')
+      const key = [...pair].sort().join(':')
+      check(!seen.has(key), 'Card 关联重复。')
+      seen.add(key)
+    }
   }
 
   const pdfIds = new Set<string>()
@@ -89,8 +103,14 @@ async function verifyPdf(file: PdfFile, blob: Blob) {
 }
 
 function verifyCanvas(canvas: CanvasData, title: string, pages: Map<string, number>) {
-  const definitions = [...geometryObjects, textObject, inkObject, imageObject]
+  const definitions = [...geometryObjects, textObject, inkObject, imageObject, { type: 'link', validate: validLinkData }]
   for (const { type, data } of canvas.document.objects) {
+    if (data.link !== undefined) {
+      const link = data.link
+      // Deleted Cards leave editable links, while referenced PDFs are protected.
+      check(validTarget(link) && (link.kind === 'card' ? UUID.test(link.cardId) :
+        link.pageNumber <= (pages.get(link.pdfId) ?? 0)), `链接目标无效：${title}`)
+    }
     if (type === 'pdf-region') {
       check(validRegion(data) && data.pageNumber <= (pages.get(data.pdfId) ?? 0), `PDF 选区或来源无效：${title}`)
     } else {
@@ -111,6 +131,7 @@ export async function exportWorkspace(live: LiveCanvas | null) {
     format: FORMAT,
     version: VERSION,
     workspaces,
+    connections: state.connections ?? [],
     cards: state.items.map(({ id, title }) => ({ id, title, canvas: false })),
     pdfs,
     library,
@@ -244,6 +265,7 @@ export async function restoreWorkspace({ manifest, canvases, pdfs }: ValidatedBa
   const cards: CardListState = {
     items: manifest.cards.map(({ id, title }) => ({ id, title, persistenceKey: datasetKey(`card:${id}`, dataset) })),
     activeId: manifest.cards[0]?.id ?? '',
+    connections: manifest.connections ?? [],
     pendingDeletes: [],
   }
   const created: string[] = []

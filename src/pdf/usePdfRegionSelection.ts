@@ -2,20 +2,20 @@ import { useEffect, useState, type RefObject } from 'react'
 import type { PDFViewer } from 'pdfjs-dist/legacy/web/pdf_viewer.mjs'
 import type { PdfRegion, PdfRegionMode } from './pdfRegion'
 
-import { pdfPageGeometry, projectPdfRegion, type PdfPageGeometry } from './pdfRegionGeometry'
+import { pageOverlay, pdfPageGeometry, projectPdfRegion, type PdfPageGeometry } from './pdfRegionGeometry'
 
 type Outline = ReturnType<typeof projectPdfRegion>
 
 export function usePdfRegionSelection(
   pdfId: string,
-  mode: PdfRegionMode | null,
+  mode: Exclude<PdfRegionMode, 'page' | 'link'> | null,
   container: RefObject<HTMLDivElement | null>,
   viewerRef: RefObject<PDFViewer | null>,
   initial: PdfRegion | null,
   ready: boolean,
 ) {
   const [region, setRegion] = useState<PdfRegion | null>(null)
-  const [outline, setOutline] = useState<Outline | null>(null)
+  const [outline, setOutline] = useState<ReturnType<typeof pageOverlay>>(null)
 
   useEffect(() => {
     setRegion(null)
@@ -27,6 +27,7 @@ export function usePdfRegionSelection(
     const controller = new AbortController()
     const { signal } = controller
     let draft = mode === 'edit' ? initial : null
+    let previous = draft
     let edit: { before: PdfRegion; rect: Outline; x: number; y: number; horizontal: number; vertical: number } | null = null
     let drag: { id: number; pageNumber: number; rotation: number; x: number; y: number } | null = null
 
@@ -44,12 +45,24 @@ export function usePdfRegionSelection(
     }
 
     function redraw() {
-      setOutline(projectedOutline())
+      setOutline(draft && pageOverlay(viewer!, draft))
     }
 
     function onDown(event: PointerEvent) {
+      // A second finger changes the gesture to zoom. Restore the last
+      // confirmed rectangle instead of finishing a selection under the pinch.
+      if (event.pointerType === 'touch' && !event.isPrimary && drag) {
+        const { id } = drag
+        drag = edit = null
+        draft = previous
+        if (surface!.hasPointerCapture(id)) surface!.releasePointerCapture(id)
+        setRegion(draft)
+        redraw()
+        return
+      }
       if (!event.isPrimary || event.button !== 0 || !(event.target instanceof Element)) return
       if (drag) return
+      previous = draft
       if (mode === 'edit' && draft) {
         const rect = projectedOutline()
         if (!rect) return
@@ -138,7 +151,7 @@ export function usePdfRegionSelection(
     function onCancel(event: PointerEvent) {
       if (drag?.id !== event.pointerId) return
       drag = null
-      draft = edit?.before ?? null
+      draft = previous
       edit = null
       setRegion(draft)
       redraw()
@@ -151,16 +164,12 @@ export function usePdfRegionSelection(
     surface.addEventListener('pointerup', onUp, { signal })
     surface.addEventListener('pointercancel', onCancel, { signal })
     surface.addEventListener('lostpointercapture', onCancel, { signal })
-    surface.addEventListener('scroll', redraw, { signal })
-    viewer.eventBus.on('scalechanging', redraw, { signal })
+    viewer.eventBus.on('pagerender', redraw, { signal })
     viewer.eventBus.on('pagerendered', redraw, { signal })
     viewer.eventBus.on('rotationchanging', redraw, { signal })
-    const resize = new ResizeObserver(redraw)
-    resize.observe(surface)
 
     return () => {
       controller.abort()
-      resize.disconnect()
       if (drag && surface.hasPointerCapture(drag.id)) surface.releasePointerCapture(drag.id)
     }
   }, [pdfId, mode, container, viewerRef, initial, ready])

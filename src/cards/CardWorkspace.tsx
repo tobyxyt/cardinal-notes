@@ -1,7 +1,9 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import type { NoteEditor } from '../editor'
 import type { LiveCanvas } from './canvasPersistence'
-import type { PdfRegion, PdfRegionReference } from '../pdf/pdfRegion'
+import type { PdfDestination, PdfRegion } from '../pdf/pdfRegion'
+import { connectedIds, type LinkTarget, type PickPdf, type References, type Connection } from './links'
+import { setLink } from './CanvasLink'
 import { flushSync } from 'react-dom'
 import type { Tabs } from '../workspace/workspaceStorage'
 import CardEditor from './CardEditor'
@@ -11,6 +13,8 @@ import { useCardPdfReferences } from './useCardPdfReferences'
 import { CARD_LIST_KEY, finishDeletion, loadCards, makeCard, saveCards, type Card, type CardListState } from './cardStorage'
 
 export type CardWorkspaceActions = {
+  setConnection: (from: string, to: string, add: boolean) => Promise<void>
+  placeLink: (cardId: string, target: LinkTarget, label: string, objectId?: string) => void
   adjustRegion: (cardId: string, id: string, previous: PdfRegion, region: PdfRegion) => void
   placePdfRegion: (region: PdfRegion, cardId?: string) => void
   removeCard: (cardId: string) => Promise<void>
@@ -20,18 +24,19 @@ export type CardWorkspaceActions = {
 type CardWorkspaceProps = {
   ref: Ref<CardWorkspaceActions>
   onAdjust: (cardId: string, id: string, region: PdfRegion) => void
-  onStartPdfRegion: (cardId: string) => void
+  onStartPdfRegion: (cardId: string, ...args: Parameters<PickPdf>) => void
+  onConnectionsChange: (pairs: Connection[]) => void
   tabs: Tabs
   onOpenCard: (cardId: string) => void
   onCloseCard: (cardId: string) => void
-  onOpenPdfSource: (region: PdfRegion) => void
-  onReferencesChange: (references: PdfRegionReference[]) => void
+  onOpenPdfSource: (region: PdfDestination) => void
+  onReferencesChange: (references: References) => void
   onReferenceStatusChange: (hasUnknownReferences: boolean) => void
   onCardsChange: (cards: Card[]) => void
 }
 
 export default function CardWorkspace({
-  ref, tabs, onOpenCard, onCloseCard, onAdjust, onStartPdfRegion, onOpenPdfSource, onReferencesChange, onReferenceStatusChange, onCardsChange,
+  ref, tabs, onOpenCard, onCloseCard, onAdjust, onStartPdfRegion, onOpenPdfSource, onReferencesChange, onReferenceStatusChange, onCardsChange, onConnectionsChange,
 }: CardWorkspaceProps) {
   const [cards, setCards] = useState(loadCards)
   const activeCard = cards.items.find((card) => card.id === tabs.activeId)
@@ -39,8 +44,9 @@ export default function CardWorkspace({
   const openCards = tabs.ids.flatMap((id) => byId.get(id) ?? [])
   const mounted = useRef<{ cardId: string; editor: NoteEditor; checkpoint: () => void } | null>(null)
   const pendingRegions = useRef(new Map<string, PdfRegion[]>())
-  const { watchReferences, hasUnknownReferences } = useCardPdfReferences(cards.items, onReferencesChange)
+  const { watchReferences, hasUnknownReferences, automatic } = useCardPdfReferences(cards.items, onReferencesChange)
 
+  useEffect(() => onConnectionsChange(cards.connections ?? []), [cards.connections, onConnectionsChange])
   useEffect(() => onCardsChange(cards.items), [cards.items, onCardsChange])
   useEffect(() => onReferenceStatusChange(hasUnknownReferences), [hasUnknownReferences, onReferenceStatusChange])
 
@@ -63,6 +69,19 @@ export default function CardWorkspace({
 
   useImperativeHandle(ref, () => ({
     removeCard,
+    async setConnection(from, to, add) {
+      if (!from || !to || from === to || (!add && (hasUnknownReferences || connectedIds(automatic, from).has(to)))) return
+      await updateCards(latest => {
+        if (![from,to].every(id => latest.items.some(card => card.id === id))) return latest
+        const connections = (latest.connections ?? []).filter(pair => !(pair.includes(from) && pair.includes(to)))
+        if (add) connections.push([from,to])
+        return { ...latest, connections }
+      })
+    },
+    placeLink(cardId, target, label, objectId) {
+      const current = mounted.current
+      if (current?.cardId === cardId) setLink(current.editor, target, label, objectId)
+    },
     captureCanvas() {
       if (!activeCard) return tabs.activeId ? undefined : null
       const current = mounted.current
@@ -141,6 +160,7 @@ export default function CardWorkspace({
       const next = saveCards({
         items,
         activeId,
+        connections: latest.connections?.filter(pair => !pair.includes(cardId)),
         pendingDeletes: [...latest.pendingDeletes, card.persistenceKey],
       })
 
@@ -167,7 +187,8 @@ export default function CardWorkspace({
       {activeCard ? (
         <CardEditor key={activeCard.persistenceKey} card={activeCard} onEditorMount={onEditorMount}
           onAdjust={(id, region) => onAdjust(activeCard.id, id, region)}
-          onStartPdfRegion={() => onStartPdfRegion(activeCard.id)} onOpenPdfSource={onOpenPdfSource} />
+          cards={cards.items} onOpenCard={onOpenCard}
+          onStartPdfRegion={(mode, id) => onStartPdfRegion(activeCard.id, mode, id)} onOpenPdfSource={onOpenPdfSource} />
       ) : <div className="pdf-empty"><strong>打开或新建 Card</strong></div>}
     </div>
   )

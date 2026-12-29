@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { PdfRegion } from './pdfRegion'
+import type { PdfDestination } from './pdfRegion'
 import type { Tabs } from '../workspace/workspaceStorage'
 import { listPdfs, readPdf, type PdfFile } from './pdfStorage'
 
@@ -9,7 +9,7 @@ export function usePdfWorkspace(
   tabs: Tabs,
   onOpen: (id: string) => void,
   onClose: (id: string) => void,
-  sourceRequest: PdfRegion | null,
+  sourceRequest: PdfDestination | null,
   onCancelSourceRequest: () => void,
   onImportingChange: (importing: boolean) => void,
 ) {
@@ -20,7 +20,7 @@ export function usePdfWorkspace(
   const [notice, setNotice] = useState('')
   const [errors, setErrors] = useState('')
   const [sourceError, setSourceError] = useState('')
-  const [destination, setDestination] = useState<PdfRegion | null>(null)
+  const [destination, setDestination] = useState<PdfDestination | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -66,7 +66,7 @@ export function usePdfWorkspace(
           const pdf = await source.promise
           if (cancelled) return
           if (region.pageNumber < 1 || region.pageNumber > pdf.numPages) {
-            setSourceError('源 PDF 中找不到该选区的页码。')
+            setSourceError('源 PDF 中找不到目标页码。')
             return
           }
           onOpen(region.pdfId)

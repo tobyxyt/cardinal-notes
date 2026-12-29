@@ -1,10 +1,11 @@
+import { linkOf, normalizeLink, type LinkTarget } from './links'
 import type { NoteDocument, NoteEditor, NoteObject, Viewport } from '../editor'
 import { emptyDocument, parseDocument } from '../editor/document'
 
 export type CanvasData = { document: NoteDocument; viewport: Viewport }
 export type LiveCanvas = CanvasData & { persistenceKey: string }
-type Header = Pick<NoteDocument, 'version' | 'paper'> & { order: string[]; token: string }
-type Loaded = { data: CanvasData; token?: string }
+type Header = Pick<NoteDocument, 'version' | 'paper'> & { order: string[]; token: string; links?: LinkTarget[] }
+type Loaded = { data: CanvasData; token?: string; legacy?: NoteObject[] }
 
 const stores = ['documents', 'objects', 'views']
 const initialView = { x: 0, y: 0, zoom: 1 }
@@ -51,7 +52,9 @@ export function parseCanvas(value: unknown): CanvasData {
   if (!view || ![view.x, view.y, view.zoom].every(Number.isFinite) || view.zoom < 0.01 || view.zoom > 8) {
     throw new Error('画布视图无效。')
   }
-  return { document: parseDocument(canvas.document), viewport: { x: view.x, y: view.y, zoom: view.zoom } }
+  const document = parseDocument(canvas.document)
+  document.objects = document.objects.map(normalizeLink)
+  return { document, viewport: { x: view.x, y: view.y, zoom: view.zoom } }
 }
 
 async function load(key: string): Promise<Loaded> {
@@ -68,7 +71,9 @@ async function load(key: string): Promise<Loaded> {
   if (!header || !header.token || header.order.length !== objects.length) throw new Error('画布记录不完整。')
   const byId = new Map(objects.map(object => [object.id, object]))
   const document = { version: header.version, paper: header.paper, objects: header.order.map(id => byId.get(id)) }
-  return { data: parseCanvas({ document, viewport }), token: header.token }
+  const data = parseCanvas({ document, viewport })
+  const legacy = objects.filter(o => normalizeLink(o) !== o)
+  return { data, token: header.token, legacy }
 }
 
 // The header, object delta and view commit together. A stale tab must never overwrite
@@ -87,8 +92,13 @@ function save(db: IDBDatabase, key: string, previous: Loaded, data: CanvasData) 
         if (changed) {
           const records = tx.objectStore('objects')
           const old = new Map(previous.data.document.objects.map(object => [object.id, object]))
+          // Use the original compound keys until the first edit rekeys legacy links.
+          for (const item of previous.legacy ?? []) old.set(item.id, item)
           const { version, paper, objects } = data.document
+          const links: LinkTarget[] = []
           const order = objects.map(object => {
+            const link = linkOf(object)
+            if (link) links.push(link)
             const before = old.get(object.id)
             if (before && before.type !== object.type) records.delete([key, before.type, before.id])
             if (before !== object) records.put(object, [key, object.type, object.id])
@@ -96,10 +106,10 @@ function save(db: IDBDatabase, key: string, previous: Loaded, data: CanvasData) 
             return object.id
           })
           for (const { type, id } of old.values()) records.delete([key, type, id])
-          headers.put({ version, paper, order, token }, key)
+          headers.put({ version, paper, order, token, links }, key)
         }
         tx.objectStore('views').put(data.viewport, key)
-        done({ token, data })
+        done({ token, data, legacy: changed ? undefined : previous.legacy })
       } catch (error) { fail(error) }
     }
   })
@@ -125,11 +135,22 @@ export async function readCanvas(key: string) {
   return token ? data : null
 }
 
-export async function readPdfObjects(key: string) {
+// Link targets are small and committed atomically with the object delta.
+export async function readReferenceObjects(key: string) {
   await waitForCanvasSaves(key)
-  return transaction<NoteObject[]>(await database(), 'readonly', (tx, done) => {
-    const request = tx.objectStore('objects').getAll(range(key, 'pdf-region'))
-    request.onsuccess = () => done(request.result)
+  return transaction<{ objects: NoteObject[]; links: LinkTarget[] }>(await database(), 'readonly', (tx, done) => {
+    const header = tx.objectStore('documents').get(key)
+    const records = tx.objectStore('objects')
+    const request = records.getAll(range(key, 'pdf-region'))
+    request.onsuccess = () => {
+      const links = (header.result as Header | undefined)?.links
+      if (links) return done({ objects: request.result, links })
+      const legacy = records.getAll(range(key, 'card-link'))
+      legacy.onsuccess = () => {
+        const objects: NoteObject[] = request.result.concat(legacy.result).map(normalizeLink)
+        done({ objects, links: objects.flatMap(o => linkOf(o) ?? []) })
+      }
+    }
   })
 }
 

@@ -1,4 +1,7 @@
-import { useRef, useState, useSyncExternalStore } from 'react'
+import type { Card } from './cardStorage'
+import { setLink } from './CanvasLink'
+import { linkOf, type LinkTarget, type PickPdf } from './links'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { EditorSnapshot, NoteEditor } from '../editor'
 import { isGeometry, rounded, shapes } from '../editor/geometry'
 import { Numeric, Palette, StyleControls } from './StyleControls'
@@ -67,16 +70,37 @@ function ToolOptions({ editor, state }: { editor: NoteEditor; state: Controls })
   </div>
 }
 
-type ToolbarProps = { adjust: (id: string, region: PdfRegion) => void; editor: NoteEditor; open: (region: PdfRegion) => void; insert: () => void }
+type ToolbarProps = { adjust: (id: string, region: PdfRegion) => void; editor: NoteEditor; open: (region: PdfRegion) => void; cards: Card[]; insert: PickPdf; follow: (link: LinkTarget) => void }
 
-export default function CardToolbar({ editor, open, insert, adjust }: ToolbarProps) {
+export default function CardToolbar({ editor, open, insert, adjust, cards, follow }: ToolbarProps) {
   const state = useSyncExternalStore(editor.subscribe, editor.getControlsSnapshot)
   const touchRelease = useRef({ tool: '', time: -Infinity })
   const [choosing, setChoosing] = useState(false)
+  // Empty id inserts a standalone link. Otherwise edit the selected object.
+  const [linkId, setLinkId] = useState<string | null>(null)
+  const linking = linkId !== null && (!linkId || state.selection[0] === linkId)
+  const target = linking && linkId ? editor.committedDocument.objects.find(o => o.id === linkId) : undefined
+  const currentLink = target && linkOf(target)
+  function pickPdf(mode: 'page' | 'link') {
+    setLinkId(null)
+    insert(mode, target?.id)
+  }
+  const dock = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!linking) return
+    const controller = new AbortController()
+    const { signal } = controller
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') setLinkId(null) }, { signal })
+    document.addEventListener('pointerdown', event => {
+      if (!dock.current?.contains(event.target as Node)) setLinkId(null)
+    }, { signal })
+    return () => controller.abort()
+  }, [linking])
   const [last, setLast] = useState('rectangle')
   const active = shapes.includes(state.tool)
   const current = active ? state.tool : last
   function selectTool(tool: string) {
+    setLinkId(null)
     if (tool === 'shapes') {
       editor.setTool(current)
       setChoosing(!choosing || !!state.selection.length)
@@ -87,15 +111,29 @@ export default function CardToolbar({ editor, open, insert, adjust }: ToolbarPro
     }
   }
   return <>
-    {!!state.selection.length && <ObjectToolbar editor={editor} open={open} adjust={adjust} />}
-    <div className="card-tool-dock">
+    {!!state.selection.length && <ObjectToolbar editor={editor} open={open} adjust={adjust} follow={follow}
+      editLink={id => { setChoosing(false); setLinkId(id) }} />}
+    <div ref={dock} className="card-tool-dock">
+      {linking && <div className="card-tool-bar card-settings link-picker" role="group" aria-label="链接目标">
+        <select aria-label="链接到 Card" value={currentLink?.kind === 'card' ? currentLink.cardId : ''} disabled={!cards.length} onChange={event => {
+          const card = cards.find(c => c.id === event.target.value)
+          if (card) setLink(editor, { kind: 'card', cardId: card.id }, card.title, target?.id)
+          setLinkId(null)
+        }}>
+          <option value="" disabled>{cards.length ? '链接到 Card…' : '暂无其他 Card'}</option>
+          {cards.map(card => <option key={card.id} value={card.id}>{card.title}</option>)}
+        </select>
+        <button className="text-button" aria-pressed={currentLink?.kind === 'page'} onClick={() => pickPdf('page')}>链接到 PDF 页面</button>
+        <button className="text-button" aria-pressed={currentLink?.kind === 'position'} onClick={() => pickPdf('link')}>链接到 PDF 位置</button>
+        <button className="tool-button" aria-label="关闭链接选项" onClick={() => setLinkId(null)}><WorkspaceIcon name="close" /></button>
+      </div>}
       {choosing && active && !state.selection.length && <div className="card-tool-bar shape-picker" role="group" aria-label="选择图形">
         {shapes.map((kind, i) => <button key={kind} title={names[i]} aria-label={names[i]} aria-pressed={kind === current} onClick={() => selectTool(kind)}>
           <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
             strokeLinejoin="round" aria-hidden="true"><path d={icons[i]} /></svg>
         </button>)}
       </div>}
-      {!state.selection.length && <ToolOptions editor={editor} state={state} />}
+      {!linking && !state.selection.length && <ToolOptions editor={editor} state={state} />}
       <div className="card-tool-bar card-main-tools" role="toolbar" aria-label="Card 工具">
         {tools.map(([tool, title, path]) => <button key={tool} title={title} aria-label={title} className="tool-button"
           aria-pressed={tool === 'shapes' ? active : state.tool === tool}
@@ -114,7 +152,15 @@ export default function CardToolbar({ editor, open, insert, adjust }: ToolbarPro
             <path d={tool === 'shapes' ? icons[shapes.indexOf(current)] : path} />
           </svg>
         </button>)}
-        <button className="tool-button" title="插入 PDF 选区" aria-label="插入 PDF 选区" onClick={insert}>
+        <button className="tool-button" title="插入链接" aria-label="插入链接" aria-expanded={linkId === ''}
+          onClick={() => { setChoosing(false); setLinkId(linkId === '' ? null : '') }}>
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+            strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+            <path d="M8 6l3-3a4.25 4.25 0 0 1 6 6l-3 3M6 8l-3 3a4.25 4.25 0 0 0 6 6l3-3M7 13l6-6" />
+          </svg>
+        </button>
+        <button className="tool-button" title="插入 PDF 选区" aria-label="插入 PDF 选区"
+          onClick={() => { setLinkId(null); insert('insert') }}>
           <WorkspaceIcon name="insert" />
         </button>
         <div className="card-history">

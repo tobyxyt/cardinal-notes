@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { NoteEditor } from '../editor'
-import type { PdfRegion, PdfRegionReference } from '../pdf/pdfRegion'
+import type { Source, References } from './links'
 import type { Card } from './cardStorage'
-import { readReferences, REFERENCE_CHANGE, REFERENCE_INDEX_PREFIX, regionIn } from './pdfReferenceIndex'
+import { readReferences, REFERENCE_CHANGE, REFERENCE_INDEX_PREFIX, sourcesIn } from './pdfReferenceIndex'
 
-export function useCardPdfReferences(items: Card[], report: (references: PdfRegionReference[]) => void) {
-  const [byCard, setByCard] = useState(() => new Map<string, PdfRegion[]>())
+export function useCardPdfReferences(items: Card[], report: (references: References) => void) {
+  const [byCard, setByCard] = useState(() => new Map<string, Source[]>())
   const active = useRef<string | null>(null)
   const channel = useRef<BroadcastChannel | null>(null)
   const enqueue = useRef<(key?: string) => void>(() => undefined)
@@ -36,8 +36,8 @@ export function useCardPdfReferences(items: Card[], report: (references: PdfRegi
           else editingOrFailed.delete(card)
           setByCard((current) => {
             if (active.current === card.id ||
-                JSON.stringify(current.get(card.id)) === JSON.stringify(result.regions)) return current
-            return new Map(current).set(card.id, result.regions)
+                JSON.stringify(current.get(card.id)) === JSON.stringify(result.sources)) return current
+            return new Map(current).set(card.id, result.sources)
           })
         } catch (error) {
           if (controller.signal.aborted) break
@@ -96,11 +96,17 @@ export function useCardPdfReferences(items: Card[], report: (references: PdfRegi
     }
   }, [items])
 
-  useEffect(() => {
-    report(items.flatMap(({ id, title }) =>
-      (byCard.get(id) ?? []).map((region) => ({ cardId: id, cardTitle: title, region })),
-    ))
-  }, [items, byCard, report])
+  const references = useMemo(() => {
+    const references: References = { pdf: [], pairs: [] }
+    for (const { id, title } of items) {
+      for (const source of byCard.get(id) ?? []) {
+        if ('cardId' in source) references.pairs.push([id, source.cardId])
+        else references.pdf.push({ cardId: id, cardTitle: title, region: source })
+      }
+    }
+    return references
+  }, [items, byCard])
+  useEffect(() => report(references), [report, references])
 
   function watchReferences(cardId: string, editor: NoteEditor) {
     active.current = cardId
@@ -111,7 +117,7 @@ export function useCardPdfReferences(items: Card[], report: (references: PdfRegi
       const current = editor.getSnapshot().revision
       if (revision === current) return
       revision = current
-      const next = editor.committedDocument.objects.flatMap(record => regionIn(record) ?? [])
+      const next = sourcesIn(editor.committedDocument.objects)
       const signature = JSON.stringify(next)
       if (signature === previous) return
       previous = signature
@@ -127,5 +133,5 @@ export function useCardPdfReferences(items: Card[], report: (references: PdfRegi
     }
   }
 
-  return { watchReferences, hasUnknownReferences: items.some(({ id }) => !byCard.has(id)) }
+  return { watchReferences, automatic: references.pairs, hasUnknownReferences: items.some(({ id }) => !byCard.has(id)) }
 }

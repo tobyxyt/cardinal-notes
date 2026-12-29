@@ -4,12 +4,15 @@ import { bakeSize, setAngles, triangleAngles, reshape, vertices, type LineData, 
 import { clamp } from '../editor/paper'
 import type { PdfRegion } from '../pdf/pdfRegion'
 import WorkspaceIcon from '../WorkspaceIcon'
+import { linkOf, type LinkTarget } from './links'
 import { regionIn } from './pdfReferenceIndex'
 import GeometryHandles from './GeometryHandles'
 import { LineStyle, Numeric, StyleControls } from './StyleControls'
 
 type Props = {
   editor: NoteEditor
+  follow: (link: LinkTarget) => void
+  editLink: (id: string) => void
   adjust: (id: string, region: PdfRegion) => void
   open: (region: PdfRegion) => void
 }
@@ -57,7 +60,7 @@ function Angles({ object, editor }: { object: NoteObject; editor: NoteEditor }) 
   </div>
 }
 
-function Properties({ object, editor, open, adjust }: Props & { object: NoteObject }) {
+function Properties({ object, editor, open, adjust, follow, editLink }: Props & { object: NoteObject }) {
   const [panel,setPanel] = useState('')
   const toggle = (name: string) => setPanel(panel === name ? '' : name)
   const { type, data, transform, id } = object
@@ -69,6 +72,15 @@ function Properties({ object, editor, open, adjust }: Props & { object: NoteObje
     </button>
   }
   const region = regionIn(object)
+  const link = linkOf(object)
+  function unlink() {
+    if (type === 'link') editor.removeObjects([id])
+    else {
+      const next = { ...data }
+      delete next.link
+      editor.updateObject(id, { data: next })
+    }
+  }
   const shape = shapes.includes(type)
   const line = type === 'line'
   const text = type === 'text'
@@ -126,6 +138,20 @@ function Properties({ object, editor, open, adjust }: Props & { object: NoteObje
       }}>
         <option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option>
       </select></div>}
+    </>}
+    {link && <button className="text-button" onClick={() => follow(link)}>打开链接</button>}
+    {icon(link ? '编辑链接' : '添加链接', 'M8 6l3-3a4.25 4.25 0 0 1 6 6l-3 3M6 8l-3 3a4.25 4.25 0 0 0 6 6l3-3M7 13l6-6', () => editLink(id))}
+    {link && icon('删除链接','M8 6l3-3a4 4 0 0 1 6 6l-2 2M12 14l-3 3a4 4 0 0 1-6-6l2-2M3 3l14 14', unlink)}
+    {type === 'link' && <>
+      <button className="text-button" onClick={() => toggle('链接文字')}>链接文字</button>
+      {panel === '链接文字' && <form className="object-panel" onSubmit={event => {
+        event.preventDefault()
+        const linkLabel = String(new FormData(event.currentTarget).get('label')).trim()
+        if (linkLabel) { patch({ linkLabel }); setPanel('') }
+      }}>
+        <input aria-label="链接文字" name="label" maxLength={160} required autoFocus defaultValue={String(data.linkLabel)} />
+        <button className="text-button">确定</button>
+      </form>}
     </>}
     {region && <>
       <button className="text-button" onClick={() => adjust(id, region)}>调整选区</button>
