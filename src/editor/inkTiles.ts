@@ -13,9 +13,6 @@ export class InkTiles {
   private ids = new WeakMap<NoteObject, number>()
   private next = 0
   private resolution = 0
-  private timer?: number
-  private frame?: number
-  private zoom = 0
   private offsetX = 0
   private offsetY = 0
 
@@ -31,28 +28,15 @@ export class InkTiles {
       const { a: zoom, e: tx, f: ty } = group.__world
       const ratio = canvas.pixelRatio
       const scale = zoom * ratio
-      if (!this.resolution || scale / this.resolution > 2 || scale / this.resolution < 0.5) {
+      // Never stretch existing raster tiles during a pinch. Render the visible
+      // vectors once at the new scale, then cache on the next stationary pass.
+      if (scale !== this.resolution) {
+        const changing = this.resolution !== 0
         this.reset(scale, tx * ratio, ty * ratio)
-      }
-      if (scale !== this.zoom) {
-        this.zoom = scale
-        this.cancelRefresh()
-        if (scale !== this.resolution) {
-          this.timer = window.setTimeout(() => {
-            // A single busy frame can outlast the timer. Allow queued viewport
-            // changes to reach Leafer before committing a new resolution.
-            this.frame = requestAnimationFrame(() => {
-              this.frame = requestAnimationFrame(() => {
-                const { e, f } = group.__world
-                this.reset(scale, e * ratio, f * ratio)
-                group.forceRender()
-              })
-            })
-          }, 180)
-        }
+        if (changing) return original(canvas, options)
       }
 
-      const factor = this.resolution / zoom
+      const factor = ratio
       // Rasterize on the device pixel grid at rest, including fractional anchors.
       const left = tx - this.offsetX / factor, top = ty - this.offsetY / factor
       const bounds = options.bounds ?? canvas.bounds
@@ -74,17 +58,15 @@ export class InkTiles {
         ctx.resetTransform()
         ctx.globalAlpha = 1
         ctx.globalCompositeOperation = multiply ? 'multiply' : 'source-over'
-        const step = ratio / factor
         for (const [key, batch] of batches) {
           const tile = this.getTile(key, batch, factor, left, top)
-          const x = left * ratio + batch.x * step, y = top * ratio + batch.y * step
-          const w = size * step
-          // Shared integer clip edges avoid translucent seams at fractional zoom.
+          const x = left * ratio + batch.x, y = top * ratio + batch.y
+          // Shared integer clip edges avoid translucent seams during fractional pans.
           ctx.save()
           ctx.beginPath()
-          ctx.rect(Math.round(x), Math.round(y), Math.round(x+w)-Math.round(x), Math.round(y+w)-Math.round(y))
+          ctx.rect(Math.round(x), Math.round(y), size, size)
           ctx.clip()
-          ctx.drawImage(tile.surface.view, x-pad*step, y-pad*step, extent*step, extent*step)
+          ctx.drawImage(tile.surface.view, x-pad, y-pad)
           ctx.restore()
         }
         ctx.restore()
@@ -102,7 +84,7 @@ export class InkTiles {
         const fill = node.__.fill
         const base = this.transparentBase && layer === 0 &&
           (!bitmap || (Array.isArray(fill) && fill[0]?.image?.ready))
-        const marker = node.blendMode === 'multiply' && obj?.data.nib === 'highlighter'
+        const marker = obj?.type === 'ink' && obj.data.nib === 'highlighter'
         const supported = marker || node.blendMode === 'normal' || node.blendMode === 'pass-through'
         if (!obj || (!base && obj.type !== 'ink') || !supported || node.__hasComplex || used >= maxTiles) {
           flush()
@@ -189,13 +171,7 @@ export class InkTiles {
     for (const tile of this.cache.values()) tile.versions = []
   }
 
-  private cancelRefresh() {
-    window.clearTimeout(this.timer)
-    if (this.frame !== undefined) cancelAnimationFrame(this.frame)
-  }
-
   destroy() {
-    this.cancelRefresh()
     for (const {surface} of this.cache.values()) {
       surface.view.width = surface.view.height = 0
       surface.destroy()

@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { attachPdfPinch } from './pdfPinch'
+import { attachPdfZoom } from './pdfPinch'
 import { READING_CHECKPOINT, type PdfView } from '../workspace/workspaceStorage'
 import WorkspaceIcon from '../WorkspaceIcon'
 import { AnnotationEditorType, AnnotationMode } from 'pdfjs-dist/legacy/build/pdf.mjs'
@@ -78,7 +78,7 @@ export default function PdfViewerReader({
     const viewer = new PDFViewer(options)
     viewerRef.current = viewer
     links.setViewer(viewer)
-    attachPdfPinch(element, viewer, signal)
+    attachPdfZoom(element, viewer, signal)
 
     const { view: saved, destination: initialDestination } = initial.current
     const savedScale = saved?.scale ?? 'page-width'

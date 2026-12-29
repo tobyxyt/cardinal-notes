@@ -28,7 +28,7 @@ export class SnapOverlay {
     if (doc !== this.doc || prefs !== this.prefs) {
       this.doc = doc
       this.prefs = prefs
-      this.points = doc.objects.flatMap(o => anchors(o,bounds)).filter(p => prefs[p.kind])
+      this.points = doc.objects.flatMap(o => o.type === 'ink' ? [] : anchors(o,bounds)).filter(p => prefs[p.kind])
       this.groups.clear()
       this.near = undefined
       this.ports.replaceChildren()

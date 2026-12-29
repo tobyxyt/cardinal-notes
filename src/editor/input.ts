@@ -18,7 +18,7 @@ interface InputTarget {
   twoFingerPan(): boolean
   liveInk(): boolean
   setViewport(view: Viewport, cursor?: Point): void
-  pointerMode(pan: boolean, type: string): 'pan' | 'select' | 'tool' | 'ink'
+  pointerMode(pan: boolean, type: string, point: Point): 'pan' | 'select' | 'tool' | 'ink'
   begin(sample: PointerSample): ToolGesture | void
   nativeEnd(cancelled: boolean, point?: Point): void
   key(event: KeyboardEvent): void
@@ -40,7 +40,7 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
   const doc = host.ownerDocument
   const win = doc.defaultView!
   const owned = new Set<number>()
-  const fingers = new Map<number, Point & { broad: boolean }>()
+  const fingers = new Map<number, Point>()
   let active: { id: number; rect?: DOMRect; pan?: Point; gesture?: ToolGesture; inkEnd?: PointerSample } | undefined
   let nativeId: number | undefined
   let pinch: { view: Viewport; center: Point; span: number } | undefined
@@ -56,6 +56,7 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     drag?.end(cancelled)
   }
   let space = false
+  let shift = false
 
   let pending: PointerSample[] = []
 
@@ -135,10 +136,6 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
   // input stream per gesture and track contacts by ID, never by list order.
   const nativeTouch = 'ontouchstart' in win && win.navigator.maxTouchPoints > 0
   type Contact = PointerEvent | Touch
-  const broad = (e: Contact) => 'width' in e
-    ? e.width * e.height >= 52 ** 2
-    : 4 * e.radiusX * e.radiusY >= 52 ** 2
-
   const startFinger = (id: number, e: Contact) => {
     if (active || nativeId !== undefined || fingers.has(id)) return
     if (!fingers.size) {
@@ -148,8 +145,7 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     } else {
       finishDrag(true)
     }
-    // A broad thumb is still a valid pinch partner. Only suppress solo pan.
-    fingers.set(id, { ...local(e, touchRect), broad: broad(e) })
+    fingers.set(id, local(e, touchRect))
   }
   const moveFinger = (id: number, e: Contact) => {
     const prior = fingers.get(id)
@@ -157,12 +153,11 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     const point = local(e, touchRect ??= host.getBoundingClientRect())
     const view = pendingView ?? target.getViewport()
     if (fingers.size === 1) {
-      if (!dragging && broad(e)) prior.broad = true
       if (!dragging && distance(prior, point) < 6) return
-      if (single && !dragging && !prior.broad) fingerDrag = target.fingerDrag({ x: prior.x, y: prior.y })
+      if (single && !dragging) fingerDrag = target.fingerDrag({ x: prior.x, y: prior.y })
       dragging = true
       if (fingerDrag) fingerDrag.move(point)
-      else if (!target.twoFingerPan() && !prior.broad) {
+      else if (!target.twoFingerPan()) {
         schedule()
         pendingView = { ...view, x: view.x + point.x - prior.x, y: view.y + point.y - prior.y }
       }
@@ -184,11 +179,10 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     const point = fingers.get(id)
     if (!point) return
     fingers.delete(id)
-    if (single && !cancelled && !dragging && !point.broad) target.tap(point)
+    if (single && !cancelled && !dragging) target.tap(point)
     finishDrag(cancelled)
     pinch = undefined
     flushView()
-    if (fingers.size === 1 && dragging) fingers.values().next().value!.broad = false
   }
   const touch = (event: TouchEvent) => {
     if (isEditingText(event)) return
@@ -255,7 +249,7 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
       }
       return
     }
-    const mode = target.pointerMode(space || event.button === 1, event.pointerType)
+    const mode = target.pointerMode(space || event.button === 1, event.pointerType, local(event))
     // The next Pencil down starts a fresh stroke even if the previous up
     // was lost. Commit the last known point, never bridge the two contacts.
     if (mode === 'ink' && event.pointerType === 'pen' && active?.inkEnd) finishGesture(false)
@@ -272,6 +266,7 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     pinch = undefined
     fingers.clear()
     if (mode === 'select') {
+      shift = event.shiftKey
       nativeId = id
       return
     }
@@ -298,6 +293,7 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
   win.addEventListener('scroll', invalidateRect, { ...listen, capture: true })
 
   doc.addEventListener('pointermove', event => {
+    if (event.pointerId === nativeId) shift = event.shiftKey
     const id = event.pointerId
     if (!owned.has(id)) {
       if (isEditingText(event)) return
@@ -427,5 +423,5 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     }
   }
 
-  return { cancel, flush, complete, destroy() { cancel(); events.abort() } }
+  return { cancel, flush, complete, shiftHeld: () => nativeId !== undefined && shift, destroy() { cancel(); events.abort() } }
 }

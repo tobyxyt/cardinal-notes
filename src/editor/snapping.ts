@@ -78,7 +78,7 @@ export type Snap = (p: Point, origin?: Point) => SnapResult
 
 // Exclude the dragged object and any lines that follow it, including chains.
 export function snapTargets(objects: readonly NoteObject[], exclude: string) {
-  if (!exclude) return objects
+  if (!exclude) return objects.filter(o => o.type !== 'ink')
   const excluded = new Set([exclude])
   const children = new Map<string,string[]>()
   for (const o of objects) if (o.type === 'line') {
@@ -90,7 +90,7 @@ export function snapTargets(objects: readonly NoteObject[], exclude: string) {
     }
   }
   for (const id of excluded) for (const child of children.get(id) ?? []) excluded.add(child)
-  return objects.filter(o => !excluded.has(o.id))
+  return objects.filter(o => o.type !== 'ink' && !excluded.has(o.id))
 }
 
 export function snapGesture(objects: readonly NoteObject[], bounds: Bounds, prefs: SnapSettings,

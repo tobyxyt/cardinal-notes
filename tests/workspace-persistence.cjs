@@ -841,7 +841,7 @@ async function verifyPaperTouch(browser, origin) {
     const area = await surface.boundingBox()
     const cdp = await context.newCDPSession(page)
     const touch = (type, ...points) => cdp.send('Input.dispatchTouchEvent', {
-      type, touchPoints: points.map(([x, y], i) => ({ id: i + 1, x: area.x + x, y: area.y + y })),
+      type, touchPoints: points.map(([x, y], i) => ({ id: i + 1, x: area.x + x, y: area.y + y, radiusX: 38, radiusY: 28 })),
     })
     const drag = async (x, y, dx, dy) => {
       await touch('touchStart', [x, y])
@@ -851,7 +851,11 @@ async function verifyPaperTouch(browser, origin) {
     await drag(240, 240, 24, 20)
     expect((await state()).viewport.x).toBeCloseTo(64)
     expect((await state()).shape.transform.x).toBe(120)
-    for (let i = 0; i < 3; i++) await page.touchscreen.tap(area.x + 264, area.y + 260)
+    // A flat thumb must still pan, tap, move and resize.
+    await touch('touchStart', [264, 260])
+    await touch('touchEnd')
+    expect((await state()).selection).toEqual([id])
+    for (let i = 0; i < 2; i++) await page.touchscreen.tap(area.x + 264, area.y + 260)
     expect((await state()).selection).toEqual([id])
     expect((await state()).tool).toBe('pen')
     expect(await page.evaluate(() => getSelection().toString())).toBe('')
@@ -989,6 +993,68 @@ async function verifyLineMarquee(browser, origin) {
     await page.keyboard.press('Control+z')
     await marquee(95,170,430,270,[ids[0]])
     console.log('Marquee selection of horizontal, vertical and curved lines, mixed deletion and undo passed.')
+  } finally { await page.close() }
+}
+
+async function verifyResizeSnap(browser, origin) {
+  const page = await browser.newPage({ viewport: { width:1280, height:900 }, hasTouch:true })
+  try {
+    await page.goto(origin)
+    await openGeneral(page)
+    await waitEditor(page)
+    const surface = page.locator('.card-surface')
+    const area = await surface.boundingBox()
+    const ids = await surface.evaluate(({noteEditor:e}) => {
+      e.setTool('select')
+      e.setViewport({x:20,y:30,zoom:1.5})
+      const create = (type,x,y,width,height) => e.addObject({ type,transform:{x,y},data:{color:'#655ab0',width,height,strokeWidth:3} })
+      return [create('rectangle',60,90,100,80),create('rectangle',310,240,160,120),create('triangle',80,310,100,75)]
+    })
+    const resize = async (i,dx,dy,touch=false) => {
+      const [x,y] = await surface.evaluate(({noteEditor:e},[id,index]) => {
+        e.select([id])
+        e.app.tree.updateLayout()
+        e.app.editor.updateEditBox()
+        const r = e.app.editor.editBox.resizePoints[index].getBounds('box','world')
+        return [r.x+r.width/2,r.y+r.height/2]
+      },[ids[i],i === 2 ? 2 : 4])
+      const a = area.x+x, b = area.y+y
+      if (touch) {
+        const cdp = await page.context().newCDPSession(page)
+        const send = (type,x,y) => cdp.send('Input.dispatchTouchEvent',{type,touchPoints:x ? [{x,y,radiusX:40,radiusY:30}] : []})
+        await send('touchStart',a,b)
+        await send('touchMove',a+dx,b+dy)
+        await send('touchEnd')
+        await cdp.detach()
+      } else {
+        await page.mouse.move(a,b)
+        await page.mouse.down()
+        await page.mouse.move(a+dx,b+dy,{steps:6})
+        await page.mouse.up()
+      }
+      await expect(surface.locator('.snap-guides i')).toHaveCount(0)
+      return surface.evaluate(({noteEditor:e},i) => e.getDocument().objects[i].data,i)
+    }
+    const size = await resize(0,86,63)
+    expect(size.width).toBeCloseTo(160)
+    expect(size.height).toBeCloseTo(120)
+    const aligned = await resize(0,130,50,true)
+    expect(aligned.width).toBeCloseTo(250)
+    expect(aligned.height).toBeCloseTo(150)
+    const triangle = await resize(2,87,-66,true)
+    expect(triangle.width).toBeCloseTo(160)
+    expect(triangle.height).toBeCloseTo(120)
+    await surface.evaluate(({noteEditor:e}) => e.setSnapping({align:false}))
+    const free = await resize(0,-130,-50,true)
+    expect(free.width).toBeCloseTo(250-130/1.5,0)
+    expect(free.height).toBeCloseTo(150-50/1.5,0)
+    await surface.evaluate(({noteEditor:e}) => e.setSnapping({align:true}))
+    await page.keyboard.down('Shift')
+    const locked = await resize(0,127,90)
+    await page.keyboard.up('Shift')
+    expect(locked.width).toBeCloseTo(250)
+    expect(locked.width/locked.height).toBeCloseTo(free.width/free.height,4)
+    console.log('Mouse and wide-touch resize passed equal size, edge alignment, aspect lock and disabled snapping.')
   } finally { await page.close() }
 }
 
@@ -1407,7 +1473,9 @@ async function verifyGeometry(browser, origin) {
     await waitEditor(page, (await cardState(page)).items[1].persistenceKey)
     for (const [tool, y] of [['荧光笔', 290], ['画笔', 510]]) {
       await button(tool).click()
-      await page.getByRole('group', { name: '工具选项' }).locator('input[type=range]').press('End')
+      await button('添加粗细').click()
+      await page.getByRole('group', { name: '编辑预设' }).locator('input[type=range]').press('End')
+      await page.getByRole('group', { name: '编辑预设' }).getByRole('button', { name: '添加' }).click()
       await page.mouse.move(box.x+280, box.y+y)
       await page.mouse.down()
       for (let i=1; i<=80; i++) await page.mouse.move(box.x+280+2*i, box.y+y+5*Math.sin(i/3))
@@ -1443,6 +1511,192 @@ async function verifyGeometry(browser, origin) {
     expect(errors).toEqual([])
     console.log('Geometry handles, shape styling, line arrows, backup, ink recoloring and 350% object scale passed.')
   } finally { await context.close() }
+}
+
+async function penLoop(cdp, area, points) {
+  const send = (type,[x,y]) => cdp.send('Input.dispatchMouseEvent', {
+    type, x:area.x+x, y:area.y+y, pointerType:'pen', button:'left',
+    buttons:type === 'mouseReleased' ? 0 : 1, clickCount:1,
+  })
+  await send('mousePressed',points[0])
+  for (const point of points.slice(1)) await send('mouseMoved',point)
+  await send('mouseReleased',points.at(-1))
+}
+
+async function verifyTextPresetsAndOverlap(browser, origin) {
+  const page = await browser.newPage({ viewport: { width: 1194, height: 834 }, hasTouch: true })
+  try {
+    page.setDefaultTimeout(5000)
+    await page.goto(origin)
+    await openGeneral(page)
+    await waitEditor(page)
+    const surface = page.locator('.card-surface')
+    const button = name => page.getByRole('button',{name,exact:true})
+    const state = () => surface.evaluate(({noteEditor:e}) => e.getSnapshot())
+    const group = name => page.getByRole('group',{name,exact:true})
+    await button('文字').click()
+    expect((await state()).preferences.text.sizes).toEqual([14,18,24,32,48])
+    await button('添加颜色').click()
+    await page.getByLabel('预设颜色').fill('#ad4912')
+    await group('编辑预设').getByText('添加').click()
+    await button('添加字号').click()
+    await page.getByLabel('字号数值').fill('26')
+    await group('编辑预设').getByText('添加').click()
+    await button('字号 26').press('Alt+ArrowLeft')
+    expect((await state()).preferences.text.sizes.slice(-2)).toEqual([26,48])
+    await surface.click({position:{x:140,y:200}})
+    await page.keyboard.insertText('文字预设测试')
+    await page.keyboard.press('Escape')
+    await page.reload()
+    await waitEditor(page)
+    expect(await state()).toMatchObject({color:'#242735',brushSize:3.5})
+    await button('文字').click()
+    expect(await state()).toMatchObject({color:'#ad4912',brushSize:26})
+    await expect(button('字号 26')).toHaveAttribute('aria-pressed','true')
+    const area = await surface.boundingBox()
+    const ids = await surface.evaluate(({noteEditor:e}) => {
+      const first = e.getDocument().objects[0]
+      return [first.id, e.addObject({ type:'line',transform:{x:90,y:300},
+        data:{color:'#242735',strokeWidth:2,dx:340,dy:0,bendX:0,bendY:0} }),
+        e.addObject({type:'ellipse',transform:{x:320,y:120},data:{color:'#655ab0',width:100,height:100}})]
+    })
+    await button('选择').click()
+    await button('自由套索').click()
+    const cdp = await page.context().newCDPSession(page)
+    const loop = async (x,y,w,h,twice=false) => {
+      await surface.click({position:{x:68,y:100}})
+      const path = [[x+w,y],[x+w,y+h],[x,y+h],[x,y]]
+      await penLoop(cdp,area,[[x,y],...path,...(twice ? path : [])])
+      return (await state()).selection
+    }
+    expect(await loop(138,196,10,10)).toEqual([ids[0]])
+    await button('文字样式').click()
+    await group('常用字号').getByRole('button',{name:'32',exact:true}).click()
+    expect(await surface.evaluate(({noteEditor:e})=>e.getDocument().objects[0].data.fontSize)).toBe(32)
+    await button('文字样式').click()
+    expect(await loop(240,340,8,15)).toEqual([ids[1]])
+    expect(await loop(356,165,10,10)).toEqual([])
+    expect(await loop(355,209,10,15)).toEqual([ids[2]])
+    expect(await loop(398,208,15,12,true)).toEqual([ids[2]])
+    await button('文字').click()
+    await button('字号 26').click()
+    await group('编辑预设').getByText('删除').click()
+    await expect(button('字号 26')).toHaveCount(0)
+    console.log('Text presets, existing text resize, partial text/line/ellipse overlap and double-loop lasso passed.')
+  } finally { await page.context().close() }
+}
+
+async function verifyPenAndLasso(browser, origin) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, hasTouch: true })
+  try {
+    page.setDefaultTimeout(5000)
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    await page.goto(origin)
+    await openGeneral(page)
+    await waitEditor(page)
+    const surface = page.locator('.card-surface')
+    const button = name => page.getByRole('button', { name, exact: true })
+    const group = name => page.getByRole('group', { name, exact: true })
+    const state = () => surface.evaluate(({noteEditor:e}) => e.getSnapshot())
+    const objects = () => surface.evaluate(({noteEditor:e}) => e.getDocument().objects)
+    const draw = async (...points) => {
+      const area = await surface.boundingBox()
+      for (const [i, [x, y]] of points.entries()) {
+        await page.mouse.move(area.x + x, area.y + y, { steps: i ? 10 : 1 })
+        if (!i) await page.mouse.down()
+      }
+      await page.mouse.up()
+    }
+    await button('添加颜色').tap()
+    await page.getByLabel('预设颜色').fill('#ad4912')
+    await group('编辑预设').getByText('添加').tap()
+    await button('添加粗细').click()
+    await page.getByLabel('粗细数值').fill('4.7')
+    await group('编辑预设').getByText('添加').click()
+    await page.getByLabel('笔型').selectOption('brush')
+    expect(await state()).toMatchObject({ color:'#ad4912', brushSize:4.7 })
+    await button('粗细 4.7').click()
+    await page.getByLabel('粗细数值').fill('4.8')
+    await group('编辑预设').getByText('完成').click()
+    const cdp = await page.context().newCDPSession(page)
+    const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: x ? [{ x, y, id: 1 }] : [] })
+    const from = await button('#ad4912').boundingBox(), to = await button('墨黑').boundingBox()
+    await touch('touchStart', from.x+12, from.y+12)
+    await page.waitForTimeout(380)
+    await touch('touchMove', to.x+8, to.y+12)
+    await touch('touchEnd')
+    await expect.poll(async () => (await state()).preferences.pen.colors[0]).toBe('#ad4912')
+    await button('荧光笔').tap()
+    expect(await state()).toMatchObject({ color:'#ffc83d', brushSize:5 })
+    await button('画笔').tap()
+    await draw([120,170],[320,170])
+    await draw([120,230],[320,230])
+    await draw([220,290],[480,290])
+    await button('线条').click()
+    await expect(page.locator('.snap-ports span')).toHaveCount(0)
+    await surface.evaluate(({noteEditor:e}) => e.addObject({ type:'rectangle', transform:{x:140,y:150},
+      data:{color:'#655ab0',width:80,height:70} }))
+    await button('选择').click()
+    await page.getByLabel('图形和线条').uncheck()
+    await draw([80,130],[400,345])
+    expect((await state()).selection).toHaveLength(3)
+    await surface.click({position:{x:65,y:90}})
+    await button('自由套索').tap()
+    // A small loop across the middle of a long stroke, with both ends outside.
+    const small = [[260,280],[270,280],[270,300],[260,300],[260,280]]
+    const area = await surface.boundingBox()
+    await draw(...small)
+    expect((await state()).selection).toEqual([])
+    await penLoop(cdp,area,small)
+    expect((await state()).selection).toEqual([(await objects())[2].id])
+    await surface.click({position:{x:65,y:90}})
+    const large = [[90,130],[285,130],[285,270],[90,270],[90,130]]
+    await penLoop(cdp,area,large)
+    expect((await state()).selection).toEqual((await objects()).slice(0,2).map(o=>o.id))
+    await group('对象属性').getByRole('button',{name:'蓝色'}).click()
+    expect((await objects()).slice(0,3).map(o=>o.data.color)).toEqual(['#3078d4','#3078d4','#ad4912'])
+    await button('撤销').click()
+    expect((await objects()).slice(0,3).map(o=>o.data.color)).toEqual(Array(3).fill('#ad4912'))
+    await page.reload()
+    await waitEditor(page)
+    expect(await state()).toMatchObject({color:'#ad4912', brushSize:4.8, preferences:{lasso:true,excluded:['shape']}})
+    await button('选择').click()
+    const before = (await state()).viewport
+    await touch('touchStart', area.x+90, area.y+130)
+    await touch('touchMove',area.x+285,area.y+130)
+    await expect(surface.locator('.selection-lasso')).toHaveCount(0)
+    await expect.poll(async () => (await state()).viewport.x).toBeCloseTo(before.x+195)
+    for (const [x,y] of large.slice(2)) await touch('touchMove',area.x+x,area.y+y)
+    await touch('touchEnd')
+    expect((await state()).selection).toEqual([])
+    await penLoop(cdp,area,large)
+    await expect.poll(async () => (await state()).selection.length).toBe(2)
+    const handleDrag = async (rotate, dx, dy) => {
+      const point = await surface.evaluate(({noteEditor:e},rotate) => {
+        e.app.tree.updateLayout()
+        const box = e.app.editor.editBox
+        const handle = rotate ? box.circle : box.resizePoints[4]
+        const b = handle.getBounds('box','world')
+        return { x:b.x+b.width/2, y:b.y+b.height/2 }
+      },rotate)
+      await touch('touchStart',area.x+point.x,area.y+point.y)
+      await touch('touchMove',area.x+point.x+dx,area.y+point.y+dy)
+      await touch('touchEnd')
+    }
+    await handleDrag(false,40,15)
+    for (const o of (await objects()).slice(0,2)) expect(o.transform.scaleX).toBeGreaterThan(1.1)
+    await handleDrag(true,35,0)
+    for (const o of (await objects()).slice(0,2)) expect(Math.abs(o.transform.rotation)).toBeGreaterThan(1)
+    await button('画笔').tap()
+    for (const label of ['#ad4912','粗细 4.8']) {
+      await button(label).click()
+      await group('编辑预设').getByText('删除').click()
+      await expect(button(label)).toHaveCount(0)
+    }
+    expect(errors).toEqual([])
+    console.log('Shared pen presets, touch sorting, filtered marquee, pen-only lasso and finger pan, batch color undo and persistence passed.')
+  } finally { await page.context().close() }
 }
 
 async function verifyCardUi(browser, origin) {
@@ -1501,8 +1755,10 @@ async function verifyCardUi(browser, origin) {
     await page.mouse.wheel(0, 80)
     await expect.poll(async () => (await snapshot()).viewport.y).toBe(previousY - 80)
     await expect(page.getByLabel('删除所选')).toBeVisible()
-    await tool('平移').click()
-    await expect(options.getByLabel('仅双指平移')).toBeVisible()
+    await page.getByRole('button', { name: '画布设置' }).click()
+    await page.getByLabel('平移模式').check()
+    await expect(page.getByLabel('仅双指平移')).toBeVisible()
+    await page.getByRole('button', { name: '画布设置' }).click()
     await draw(130, 180)
     await page.getByRole('button', { name: '放大画布' }).click()
     const first = await snapshot()
@@ -1517,7 +1773,9 @@ async function verifyCardUi(browser, origin) {
     await page.getByRole('button', { name: '椭圆', exact: true }).click()
     await draw(215, 260)
     await tool('文字').click()
-    await options.getByLabel('字号').press('ArrowRight')
+    await options.getByRole('button', { name: '字号 24' }).click()
+    await options.getByLabel('字号', { exact: true }).press('ArrowRight')
+    await options.getByRole('button', { name: '完成' }).click()
     await surface.click({ position: { x: 90, y: 120 } })
     await expect(page.locator('.card-text-input')).toBeFocused()
     await page.keyboard.insertText('Cardinal 笔记')
@@ -1639,6 +1897,23 @@ async function verifyPdfViewer(browser, origin) {
     await expect(pageNumber).toHaveValue('1', timeout)
     const first = scroll.locator('.page[data-page-number="1"]')
     const text = first.locator('.textLayer').getByText('Sample phrase', { exact: true })
+    await expect(text).toBeVisible(timeout)
+    const before = await first.boundingBox()
+    const x = Math.round(before.x + before.width * .62)
+    const y = Math.round(before.y + before.height * .35)
+    const wheelSession = await context.newCDPSession(page)
+    const ctrlWheel = deltaY => wheelSession.send('Input.dispatchMouseEvent', {
+      type: 'mouseWheel', modifiers: 2, x, y, deltaX: 0, deltaY,
+    })
+    await ctrlWheel(-100)
+    await expect.poll(async () => (await first.boundingBox()).width).toBeGreaterThan(before.width * 1.1)
+    const after = await first.boundingBox()
+    expect(Math.abs(after.x + (x - before.x) * after.width / before.width - x)).toBeLessThan(2)
+    expect(Math.abs(after.y + (y - before.y) * after.height / before.height - y)).toBeLessThan(2)
+    await ctrlWheel(100)
+    await expect.poll(async () => (await first.boundingBox()).width).toBeLessThan(before.width * 1.02)
+    await wheelSession.detach()
+    await button('适应宽度').click()
     await expect(text).toBeVisible(timeout)
     await text.evaluate(node => {
       const range = document.createRange()
@@ -2164,6 +2439,86 @@ async function verifyLinksAndPinch(browser, origin) {
   } finally { await page.context().close() }
 }
 
+async function verifyInkZoom(browser, origin) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, hasTouch: true, deviceScaleFactor: 2 })
+  try {
+    await page.goto(origin)
+    await openGeneral(page)
+    await waitEditor(page)
+    const surface = page.locator('.card-surface')
+    const bounds = await surface.boundingBox()
+    await page.getByRole('button', { name: '画笔', exact: true }).click()
+    // Two strokes recorded at different scales, one grid interval apart.
+    for (const zoom of [1, 2]) {
+      await surface.evaluate(({ noteEditor: e }, zoom) => {
+        e.setViewport({ x: 240 - 120 * zoom, y: 240 - 120 * zoom, zoom })
+      }, zoom)
+      const y = bounds.y + (zoom === 1 ? 240 : 288)
+      await page.mouse.move(bounds.x + 240 - 40 * zoom, y)
+      await page.mouse.down()
+      await page.mouse.move(bounds.x + 240 + 40 * zoom, y, { steps: 20 })
+      await page.mouse.up()
+    }
+    const samples = await surface.evaluate(async host => {
+      const e = host.noteEditor
+      const doc = e.getDocument()
+      const [first, second] = doc.objects
+      // Exercise the tiled path as well as native rendering.
+      for (let i = 0; i < 16; i++) doc.objects.push({ ...first, id: 'extra'+i,
+        transform: { ...first.transform, y: 500 + i * 5 } })
+      e.importDocument(doc)
+      e.setViewport({ x: 120, y: 120, zoom: 1 })
+      const frame = () => new Promise(requestAnimationFrame)
+      const rect = host.getBoundingClientRect()
+      const pinch = (type, scale) => {
+        const touches = scale ? [-1, 1].map((sign, identifier) => ({
+          identifier, clientX: rect.left + 240 + sign * 24 * scale, clientY: rect.top + 240,
+        })) : []
+        host.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { touches, changedTouches: touches }))
+      }
+      const center = (canvas, x, y) => {
+        const ratio = canvas.width / host.clientWidth
+        const top = Math.round(y * ratio) - 36
+        const pixels = canvas.getContext('2d').getImageData(Math.floor(x * ratio), top, 1, 72).data
+        let weight = 0, sum = 0
+        for (let i = 0; i < 72; i++) {
+          const a = pixels[4*i+3]
+          sum += (top + i + .5) * a
+          weight += a
+        }
+        return sum / weight / ratio
+      }
+      const errors = []
+      for (const background of ['grid', 'lines', 'dots']) {
+        e.setPaperSize({ ...doc.paper, background })
+        await frame()
+        await frame()
+        pinch('touchstart', 1)
+        for (const zoom of [1.357, 2.71, 5.131, 7.99, 8, 3.125, 1]) {
+          pinch('touchmove', zoom)
+          await frame()
+          await frame()
+          const ink = e.app.tree.canvas.view
+          const pattern = host.parentElement.querySelector('.card-pattern')
+          const offset = (background === 'dots' ? 12 : 0) * zoom
+          const a = center(ink, 240, 240)
+          const b = center(ink, 240, 240 + 24 * zoom)
+          const line = center(pattern, 240 + (offset || 8), 240 + offset)
+          errors.push(Math.abs(a - 240), Math.abs(b - a - 24 * zoom), Math.abs(line - 240 - offset))
+          const actual = e.getSnapshot().viewport.zoom
+          if (Math.abs(actual - zoom) > 1e-6) throw Error('Pinch missed target zoom')
+          if (e.tiles.resolution !== e.app.tree.canvas.pixelRatio * actual) throw Error('Stale tile scale')
+        }
+        pinch('touchend', 0)
+      }
+      return { recorded: [first.data.zoom, second.data.zoom], maxError: Math.max(...errors) }
+    })
+    expect(samples.recorded).toEqual([1, 2])
+    expect(samples.maxError).toBeLessThan(.6)
+    console.log('Ink and paper pinch zoom passed', samples)
+  } finally { await page.context().close() }
+}
+
 async function verifyMixedInk(browser, origin) {
   const page = await browser.newPage({ viewport: { width: 1480, height: 950 } })
   try {
@@ -2179,6 +2534,47 @@ async function verifyMixedInk(browser, origin) {
       for (let i=1; i<=38; i++) await page.mouse.move(bounds.x + 140 + i*2, bounds.y + 80 + Math.sin(i/4)*9)
       await page.mouse.up()
     }
+    // Panning a stroke beyond either axis must only crop it. A drawImage
+    // source outside its backing store can stretch the visible part on iPad.
+    const clipped = await surface.evaluate(async ({ noteEditor: e }) => {
+      const { transform } = e.getDocument().objects[0]
+      const canvas = e.app.tree.canvas.view
+      const context = canvas.getContext('2d')
+      const { width, height } = canvas
+      const draw = CanvasRenderingContext2D.prototype.drawImage
+      let outOfBounds = 0, differences = 0, visible = 0
+      CanvasRenderingContext2D.prototype.drawImage = function (src, ...args) {
+        const [x, y, w, h] = args
+        if (src instanceof HTMLCanvasElement && args.length === 8 &&
+            (x < 0 || y < 0 || x + w > src.width || y + h > src.height)) outOfBounds++
+        return draw.call(this, src, ...args)
+      }
+      try {
+        const frame = () => new Promise(requestAnimationFrame)
+        const render = async (x, y) => {
+          const zoom = 3.125
+          e.setViewport({ zoom, x: x - transform.x * zoom, y: y - transform.y * zoom })
+          await frame()
+          await frame()
+          return context.getImageData(0, 0, width, height).data
+        }
+        const full = await render(100, 150)
+        for (const [x, y] of [[-110, 150], [width-110, 150], [100, 1], [100, height-1], [width-110, height-1]]) {
+          const crop = await render(x, y)
+          for (let j = 0; j < height; j++) for (let i = 0; i < width; i++) {
+            const u = i - x + 100, v = j - y + 150
+            if (u < 0 || u >= width || v < 0 || v >= height) continue
+            const alpha = full[4*(v*width+u)+3]
+            if (alpha) visible++
+            if (Math.abs(alpha - crop[4*(j*width+i)+3]) > 12) differences++
+          }
+        }
+      } finally { CanvasRenderingContext2D.prototype.drawImage = draw }
+      return { outOfBounds, differences, visible }
+    })
+    expect(clipped.outOfBounds).toBe(0)
+    expect(clipped.visible).toBeGreaterThan(1000)
+    expect(clipped.differences).toBeLessThan(clipped.visible * .01)
     const result = await surface.evaluate(async ({ noteEditor: e }) => {
       const doc = e.getDocument()
       const [pen, marker] = doc.objects
@@ -2346,9 +2742,12 @@ async function run() {
     await expect(marker(page)).toHaveCount(2, timeout)
     await expect(page.getByText('部分 PDF 引用尚未确认。')).toHaveCount(0)
     console.log('Inactive references work; valid indexes skip reads, and missing or malformed indexes rebuild after errors.')
+    await verifyTextPresetsAndOverlap(browser, origin)
+    await verifyPenAndLasso(browser, origin)
     await verifyCardUi(browser, origin)
     await verifyPaperTouch(browser, origin)
     await verifyLineMarquee(browser, origin)
+    await verifyResizeSnap(browser, origin)
     await verifyInteractions(browser, origin)
     await verifyConnections(browser, origin)
     await verifyGeometry(browser, origin)
@@ -2519,6 +2918,7 @@ async function run() {
     await verifyPdfViewer(browser, origin)
     await verifyTextAndLinkHandles(browser, origin)
     await verifyLinksAndPinch(browser, origin)
+    await verifyInkZoom(browser, origin)
     await verifyMixedInk(browser, origin)
   } finally {
     await browser?.close()

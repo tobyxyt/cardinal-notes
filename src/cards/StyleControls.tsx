@@ -2,19 +2,20 @@ import { useState } from 'react'
 import type { ObjectData } from '../editor'
 import { ends, hasFill, hasStroke, patterns, type LineData, type Paint } from '../editor/geometry'
 
-const colors = [
+export const colors = [
   ['墨黑', '#242735'], ['紫色', '#655ab0'], ['蓝色', '#3078d4'],
   ['绿色', '#148775'], ['红色', '#db4253'], ['黄色', '#ffc83d'],
 ]
-export function Palette({ color, change }: { color: string; change: (value: string) => void }) {
+export function Palette({ color, change, values }: { color: string; change: (value: string) => void; values?: string[] }) {
+  const swatches = values?.map(v => colors.find(c => c[1] === v) ?? [v,v]) ?? colors
   return <div className="card-option card-colors">
-    {colors.map(([name, value]) => <button key={value} title={name} aria-label={name}
+    {swatches.map(([name, value]) => <button key={value} title={name} aria-label={name}
       aria-pressed={color === value} onClick={() => change(value)}>
       <span style={{ background: value }} />
     </button>)}
     <label className="card-custom" title="自定义颜色">
-      {!colors.some(([, value]) => value === color) && <span style={{ background: color }} />}
-      <input aria-label="自定义颜色" type="color" value={color} onChange={event => change(event.target.value)} />
+      {color && !swatches.some(([, value]) => value === color) && <span style={{ background: color }} />}
+      <input aria-label="自定义颜色" type="color" value={color || "#242735"} onChange={event => change(event.target.value)} />
     </label>
   </div>
 }
@@ -38,7 +39,8 @@ export function Numeric({ name, label, value, min = 0, max = 10000, disabled, ch
   </label>
 }
 
-export function StyleControls({ mode, data, change, compact }: {
+export function StyleControls({ mode, data, change, compact, palette }: {
+  palette?: string[]
   compact?: { panel: string; toggle: (panel: string) => void }
   mode: 'shape' | 'line' | 'text' | 'ink' | 'marker'; data: Paint; change: (patch: ObjectData) => void
 }) {
@@ -72,7 +74,7 @@ export function StyleControls({ mode, data, change, compact }: {
         if (enabled && !stroke && !hasStroke(data)) patch.outline = true
         change(patch)
       }}>无{panel}</button>}
-      <Palette color={color} change={value => {
+      <Palette color={color} values={palette} change={value => {
         if (!shape) change({ color: value })
         else if (stroke) change({ strokeColor: value, outline: true })
         else change({ color: value, fill: true, strokeColor: data.strokeColor ?? data.color })

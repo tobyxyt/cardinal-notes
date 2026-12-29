@@ -15,13 +15,11 @@ function paperStyle(background: PaperBackground, unit: number) {
     blank: 'none', grid: line(90) + ',' + line(180), lines: line(180),
     dots: 'radial-gradient(circle at center, #8888ad99 1px, transparent 1.35px)',
   }
-  // Suppress sub-pixel density when zoomed far out.
-  while (unit < 8) unit *= 2
   return { backgroundImage: patterns[background], backgroundSize: unit + 'px ' + unit + 'px' }
 }
 
 export default function PaperControls({ editor }: { editor: NoteEditor }) {
-  const { paper, snapping, viewport: { x, y, zoom }, objectCount } = useSyncExternalStore(editor.subscribe, editor.getSnapshot)
+  const { paper, snapping, preferences, tool, viewport: { x, y, zoom }, objectCount } = useSyncExternalStore(editor.subscribe, editor.getSnapshot)
   const [preview, setPreview] = useState<Paper>()
   const [snapTab,setSnapTab] = useState(false)
   const [open, setOpen] = useState(false)
@@ -94,6 +92,67 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
   const background = sheet.background ?? 'blank'
   const left = sheet.x * zoom + x, top = sheet.y * zoom + y
   const width = sheet.width * zoom, height = sheet.height * zoom
+  const pattern = useRef<HTMLCanvasElement>(null)
+  useLayoutEffect(() => {
+    const canvas = pattern.current
+    if (!canvas || !size.width || !size.height) return
+    const ratio = window.devicePixelRatio || 1
+    const w = Math.round(size.width * ratio), h = Math.round(size.height * ratio)
+    if (canvas.width !== w) canvas.width = w
+    if (canvas.height !== h) canvas.height = h
+    const ctx = canvas.getContext('2d')!
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
+    ctx.clearRect(0, 0, size.width, size.height)
+    // Project from the same document origin as ink. CSS repeated gradients
+    // can round a fractional repeat interval on every cell.
+    let step = 24 * zoom
+    while (step < 8) step *= 2
+    const x0 = Math.max(0, left), y0 = Math.max(0, top)
+    const x1 = Math.min(size.width, left + width), y1 = Math.min(size.height, top + height)
+    if (x1 <= x0 || y1 <= y0) return
+    // At low zoom fade alternate rows and columns before doubling the
+    // spacing. Keep the surviving dots at their original document positions.
+    const offset = background === 'dots' ? 12 * zoom : 0
+    const fade = Math.min(1, (step - 8) / 4)
+    const firstX = Math.floor((x0 - x - offset) / step)
+    const firstY = Math.floor((y0 - y - offset) / step)
+    const lastX = Math.ceil((x1 - x - offset) / step)
+    const lastY = Math.ceil((y1 - y - offset) / step)
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(x0, y0, x1 - x0, y1 - y0)
+    ctx.clip()
+    if (background === 'dots') {
+      ctx.fillStyle = '#8888ad99'
+      for (let pass = 0; pass <= (fade < 1 ? 1 : 0); pass++) {
+        ctx.globalAlpha = pass ? fade : 1
+        ctx.beginPath()
+        for (let j = firstY; j <= lastY; j++) {
+          const cy = y + offset + j * step
+          for (let i = firstX; i <= lastX; i++) {
+            if (fade < 1 && ((i | j) & 1) !== pass) continue
+            const cx = x + offset + i * step
+            ctx.moveTo(cx + 1.15, cy)
+            ctx.arc(cx, cy, 1.15, 0, 2 * Math.PI)
+          }
+        }
+        ctx.fill()
+      }
+    } else {
+      ctx.fillStyle = '#8989b042'
+      for (let j = firstY; j <= lastY; j++) {
+        ctx.globalAlpha = j % 2 ? fade : 1
+        ctx.fillRect(x0, y + j * step - .5, x1 - x0, 1)
+      }
+      if (background === 'grid') {
+        for (let i = firstX; i <= lastX; i++) {
+          ctx.globalAlpha = i % 2 ? fade : 1
+          ctx.fillRect(x + i * step - .5, y0, 1, y1 - y0)
+        }
+      }
+    }
+    ctx.restore()
+  }, [background, size, x, y, zoom, left, top, width, height])
   const midX = clamp((Math.max(0, left) + Math.min(size.width, left + width)) / 2, 30, size.width - 30)
   const midY = clamp((Math.max(0, top) + Math.min(size.height, top + height)) / 2, 70, size.height - 155)
   const positions = {
@@ -101,8 +160,8 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
     top: [top < 84 && size.width > 245 ? Math.max(midX, 224) : midX, top - 19], bottom: [midX, top + height + 19],
   }
   return <>
-    <div className="card-paper" style={{ left, top, width, height, ...paperStyle(background, 24 * zoom),
-      backgroundPosition: `${-sheet.x * zoom}px ${-sheet.y * zoom}px` }} />
+    <div className="card-paper" style={{ left, top, width, height }} />
+    {background !== 'blank' && <canvas ref={pattern} className="card-pattern" />}
     {edges.map(side => {
       const [cx, cy] = positions[side]
       return <button key={side} className="paper-handle" aria-label={'向' + sides[side] + '扩展纸张'}
@@ -147,6 +206,12 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
           <button disabled={!objectCount} onClick={() => { editor.fitPaper(true); setOpen(false) }}>适应内容</button>
           <button disabled={!objectCount} onClick={() => { editor.trimPaper(); setOpen(false) }}>收起留白</button>
         </div>
+        <section className="snap-settings">
+          <label>平移模式<input type="checkbox" checked={tool === 'pan'}
+            onChange={event => editor.setTool(event.target.checked ? 'pan' : 'pen')} /></label>
+          <label>仅双指平移<input type="checkbox" checked={preferences.twoFingerPan}
+            onChange={event => editor.setPreferences({ twoFingerPan: event.target.checked })} /></label>
+        </section>
         </> : <section className="snap-settings">
           <label><strong>智能吸附</strong>
             <input type="checkbox" checked={snapping.enabled} onChange={e => editor.setSnapping({ enabled:e.target.checked })} />
@@ -177,7 +242,7 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
           <fieldset disabled={!snapping.enabled}>
             <legend>图形</legend>
             <label><input type="checkbox" checked={snapping.align}
-              onChange={e => editor.setSnapping({ align:e.target.checked })} />边缘和中心对齐</label>
+              onChange={e => editor.setSnapping({ align:e.target.checked })} />边缘、中心和缩放尺寸对齐</label>
             <label><input type="checkbox" checked={snapping.geometry}
               onChange={e => editor.setSnapping({ geometry:e.target.checked })} />几何点吸附</label>
           </fieldset>

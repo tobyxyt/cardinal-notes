@@ -179,3 +179,65 @@ export function moveSnap(o: NoteObject, objects: readonly NoteObject[], bounds: 
     return result
   }
 }
+
+// Compare lengths in document units, along the object's own axes. Both input
+// paths supply absolute scales so the fixed corner never drifts as snaps change.
+export function resizeSnap(o: NoteObject, objects: readonly NoteObject[], bounds: Bounds,
+  radius: number, show: DrawGuides) {
+  const box = { ...bounds(o.id)! }
+  const base = o.transform
+  const targets = snapTargets(objects,o.id).flatMap(item => {
+    const b = bounds(item.id)
+    if (!b) return []
+    const t = item.transform
+    return [{
+      width: Math.abs(b.width*t.scaleX), height: Math.abs(b.height*t.scaleY),
+      parallel: Math.abs(Math.sin((base.rotation-t.rotation)*rad)) < 1e-7,
+      corners: [world(t,b), world(t,{ x:b.x+b.width,y:b.y+b.height })],
+    }]
+  })
+  return (origin: Point, scaleX: number, scaleY: number, locked: boolean) => {
+    const pivot = world(base,origin)
+    const result = { scaleX,scaleY }
+    const guides: Guide[] = []
+    let closest = Infinity
+    for (const axis of axes) {
+      const horizontal = axis === 'x'
+      const key = horizontal ? 'scaleX' : 'scaleY'
+      const size = horizontal ? 'width' : 'height'
+      const length = box[size]
+      const span = (box[axis]+length/2-origin[axis])*2
+      if (!length || Math.abs(span) < 1e-6) continue
+      const angle = base.rotation + (horizontal ? 0 : 90)
+      const dx = Math.cos(angle*rad), dy = Math.sin(angle*rad)
+      const raw = span*(horizontal ? scaleX : scaleY)
+      let best = Infinity, hit = 0
+      const consider = (value: number) => {
+        const diff = Math.abs(value-raw)
+        if (value*raw > 0 && diff <= radius && diff < best && Math.abs(value/span/base[key]) >= .02) {
+          best = diff
+          hit = value
+        }
+      }
+      for (const target of targets) {
+        consider(Math.sign(raw)*target[size])
+        if (target.parallel) for (const p of target.corners) consider((p.x-pivot.x)*dx+(p.y-pivot.y)*dy)
+      }
+      if (!Number.isFinite(best)) continue
+      if (locked) {
+        // A small change on a narrow side can move the other side a long way.
+        const ratio = hit/span/base[key]
+        const error = Math.max(Math.abs((base.scaleX*ratio-scaleX)*box.width),
+          Math.abs((base.scaleY*ratio-scaleY)*box.height))
+        if (error > radius || error >= closest) continue
+        closest = error
+        guides.length = 0
+        result.scaleX = base.scaleX*ratio
+        result.scaleY = base.scaleY*ratio
+      } else result[key] = hit/span
+      guides.push({ at:{ x:pivot.x+dx*hit,y:pivot.y+dy*hit },angle:angle+90 })
+    }
+    show(guides)
+    return result
+  }
+}

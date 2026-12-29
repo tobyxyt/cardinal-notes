@@ -9,6 +9,7 @@
   -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
 }
 .card-paper { position: absolute; background-color: #fffefa; box-shadow: 0 1px 5px #29253726; pointer-events: none; }
+.card-pattern { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .paper-handle, .paper-dimensions {
   position: absolute; transform: translate(-50%, -50%); z-index: 1;
   background: var(--surface); border-radius: 20px; color: var(--accent); border: 1px solid var(--line);
@@ -276,3 +277,64 @@
   width: min(205px, 55cqi); padding: 6px 8px; border: 1px solid var(--line);
   border-radius: 6px; background: var(--chrome); color: var(--ink);
 }
+
+.card-editor { color-scheme: light; }
+.card-editor input[type=checkbox] {
+  -webkit-appearance: none; appearance: none; box-sizing: border-box;
+  width: 16px; height: 16px; margin: 0; border-radius: 4px; cursor: pointer;
+  border: 1.5px solid #a1a1b3; background: var(--surface);
+}
+.card-editor input[type=checkbox]:checked {
+  border-color: var(--focus); background: var(--focus) center / 14px no-repeat
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 8l3 3 7-7' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+.card-editor input[type=range] {
+  -webkit-appearance: none; appearance: none; height: 28px; padding: 0;
+  background: transparent; cursor: pointer; color: var(--focus);
+}
+.card-editor input[type=range]::-webkit-slider-runnable-track {
+  height: 5px; background: #dcdbe9; border-radius: 5px;
+}
+.card-editor input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none; margin-top: -6px; width: 17px; height: 17px;
+  background: var(--focus); border: 2px solid white; box-shadow: 0 1px 4px #29253755; border-radius: 50%;
+}
+.card-editor input[type=range]::-moz-range-track { height: 5px; background: #dcdbe9; border-radius: 5px; }
+.card-editor input[type=range]::-moz-range-thumb { background: var(--focus); border: 2px solid white; border-radius: 50%; }
+.card-editor input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.selection-filters { gap: 4px 12px; }
+.selection-filters label { display: flex; align-items: center; gap: 5px; min-height: 32px; cursor: pointer; }
+.preset-strip { display: flex; align-items: center; max-width: 100%; min-width: 0; }
+.preset-list { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; }
+.preset-list button { flex: none; width: 32px; touch-action: none; }
+.preset-list button[data-drop] { background: var(--selected); box-shadow: inset 0 0 0 1px var(--focus); }
+.preset-list i { border-radius: 50%; background: var(--ink); }
+.preset-list button[aria-pressed=true]:has(i) { background: var(--selected); }
+.preset-list button[aria-pressed=true] i { background: var(--focus); }
+.card-settings .preset-add { color: var(--accent); background: var(--chrome); width: 28px; height: 28px; border-radius: 50%; font-size: 18px; flex: none; }
+.preset-panel {
+  position: absolute; bottom: calc(100% + 6px); width: max-content;
+  left: 0; right: 0; margin-inline: auto;
+}
+@container (max-width: 460px) {
+  .preset-panel { left: 52px; max-width: calc(100% - 52px); }
+  .preset-panel input[type=range] { max-width: 100%; }
+}
+.preset-panel input[type=number] { width: 52px; border: 1px solid var(--line); color: var(--ink); background: var(--chrome); padding: 5px; border-radius: 6px; }
+.preset-panel input[type=range] { width: 112px; }
+.preset-panel input[type=color] { border: 0; background: transparent; width: 42px; height: 32px; cursor: pointer; }
+.preset-panel button { border-radius: 6px; padding: 7px; }
+.preset-panel button:disabled { opacity: .5; cursor: default; }
+.preset-panel .preset-save { color: var(--accent); background: var(--selected); }
+.selection-lasso {
+  position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4;
+  stroke: var(--focus); stroke-width: 1.6; stroke-dasharray: 6 4; fill: var(--focus); fill-opacity: .1;
+}
+
+.preset-list[data-font] button { font-variant-numeric: tabular-nums; }
+.preset-list[data-font] button[aria-pressed=true] { background: var(--selected); color: var(--accent); font-weight: 600; }
+.object-panel:has(.font-presets) { box-sizing: border-box; }
+.font-presets { display: flex; justify-content: center; flex-wrap: wrap; width: 100%; overflow-x: auto; gap: 2px; }
+.font-presets button { min-width: 32px; font-variant-numeric: tabular-nums; }
+.object-panel .font-presets button[aria-pressed=true] { color: var(--accent); background: var(--selected); }
+.object-panel .card-colors { max-width: 100%; }

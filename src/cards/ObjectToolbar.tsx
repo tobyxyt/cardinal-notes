@@ -8,7 +8,7 @@ import { isText } from '../editor/objects'
 import { linkOf, type LinkTarget } from './links'
 import { regionIn } from './pdfReferenceIndex'
 import GeometryHandles from './GeometryHandles'
-import { LineStyle, Numeric, StyleControls } from './StyleControls'
+import { LineStyle, Numeric, StyleControls, Palette } from './StyleControls'
 
 type Props = {
   editor: NoteEditor
@@ -77,6 +77,7 @@ function Properties({ object, editor, open, adjust, follow, editLink }: Props & 
   const shape = shapes.includes(type)
   const line = type === 'line'
   const text = isText(type)
+  const textPresets = editor.getControlsSnapshot().preferences.text
   const uniform = equalSides(type)
   const d = data as ShapeData
   const mode = shape ? 'shape' : line ? 'line' : text ? 'text' : data.nib === 'highlighter' ? 'marker' : 'ink'
@@ -87,7 +88,7 @@ function Properties({ object, editor, open, adjust, follow, editLink }: Props & 
     editor.updateObject(id, { data: next, transform })
   }
   return <>
-    {(shape || text || line || type === 'ink') && <StyleControls compact={{ panel,toggle }} mode={mode} data={data as Paint} change={patch} />}
+    {(shape || text || line || type === 'ink') && <StyleControls compact={{ panel,toggle }} mode={mode} palette={text ? textPresets.colors : undefined} data={data as Paint} change={patch} />}
     {(line || shape) && icon('线宽','M3 4H17 M3 9H17V10H3Z M3 14H17V16H3Z')}
     {panel === '线宽' && <div className="object-panel"><Numeric name="粗细" value={d.strokeWidth ?? 2} min={.5} max={80}
       change={strokeWidth => patch({ strokeWidth, ...(shape ? { outline:true } : {}) })} /></div>}
@@ -123,7 +124,10 @@ function Properties({ object, editor, open, adjust, follow, editLink }: Props & 
     {text && <>
       <button className="text-button" onClick={() => editor.editObject(id)}>编辑文字</button>
       {icon('文字样式','M2 6V3H13V6M7.5 3V17M4 17H11M12 11V9H18V11M15 9V17')}
-      {panel === '文字样式' && <div className="object-panel"><Numeric name="字号" value={Number(data.fontSize)} min={8} max={256} change={fontSize => patch({ fontSize })} />
+      {panel === '文字样式' && <div className="object-panel">
+      <div className="font-presets" role="group" aria-label="常用字号">{textPresets.sizes.map(fontSize =>
+        <button key={fontSize} aria-pressed={fontSize === data.fontSize} onClick={() => patch({ fontSize })}>{fontSize}</button>)}</div>
+      <Numeric name="字号" value={Number(data.fontSize)} min={8} max={256} change={fontSize => patch({ fontSize })} />
       <Numeric name="文本宽度" label="宽" min={12} value={Number(data.width ?? editor.textWidth(id))}
         change={width => patch({ width })} />
       <select aria-label="对齐" value={String(data.align ?? 'left')} onChange={event => {
@@ -158,6 +162,9 @@ export default function ObjectToolbar(props: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const single = selection.length === 1 ? editor.committedDocument.objects.find(o => o.id === selection[0]) : undefined
   const object = single && bakeSize(single)
+  const ids = new Set(selection)
+  const ink = selection.length > 1 ? editor.committedDocument.objects.filter(o => ids.has(o.id) && o.type === 'ink') : []
+  const color = ink.length && ink.every(o => o.data.color === ink[0].data.color) ? String(ink[0].data.color) : ''
   useLayoutEffect(() => {
     const bar = ref.current
     if (!bar) return
@@ -201,6 +208,8 @@ export default function ObjectToolbar(props: Props) {
       (isGeometry(object.type) || isText(object.type)) && !transforming && <GeometryHandles key={object.id}
       object={object} view={viewport} editor={editor} hide={setBusy} />}
     <div ref={ref} className="card-tool-bar card-settings object-toolbar" role="group" aria-label="对象属性">
+      {selection.length > 1 && <span>已选 {selection.length} 项</span>}
+      {!!ink.length && <Palette color={color} change={value => editor.recolorSelectedInk(value)} />}
       {object && <Properties {...props} object={object} key={object.id} />}
       <button className="tool-button" aria-label="删除所选" title="删除所选" onClick={() => editor.removeObjects(selection)}>
         <WorkspaceIcon name="trash" />

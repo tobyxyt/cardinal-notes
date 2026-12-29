@@ -75,8 +75,9 @@ export const inkObject: ObjectDefinition<InkData> = {
 
 function setInkRenderer(node:IUI,data:InkData) {
   node.__draw=Path.prototype.__draw
-  node.blendMode='normal'
+  // "normal" makes Leafer copy a viewport-sized temporary canvas using
+  // the full stroke bounds, even when those bounds extend off screen.
+  node.blendMode='pass-through'
   if(data.algorithm!==goodNotesId || !validPencil(data))return
-  if (data.nib === 'highlighter') node.blendMode = 'multiply'
   paintPencil(node, data)
 }

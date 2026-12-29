@@ -87,6 +87,8 @@ function paintMarker(c: CanvasRenderingContext2D, node: IUI, draw: (ctx: CanvasR
   const mask = buffer.getContext('2d')!
   c.save()
   c.resetTransform()
+  // Blend the already clipped mask once, without an outer Leafer copy.
+  c.globalCompositeOperation = 'multiply'
   for (let x = left; x < right; x += edge) for (let y = top; y < bottom; y += edge) {
     const w = Math.min(edge, right-x), h = Math.min(edge, bottom-y)
     mask.resetTransform()

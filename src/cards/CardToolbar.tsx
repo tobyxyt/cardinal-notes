@@ -1,17 +1,18 @@
+import PenPresets from './PenPresets'
+import { categories, type Category } from '../editor/toolPreferences'
 import type { Card } from './cardStorage'
 import { setLink } from './CanvasLink'
 import { linkOf, type LinkTarget, type PickPdf } from './links'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { EditorSnapshot, NoteEditor } from '../editor'
 import { isGeometry, rounded, shapes } from '../editor/geometry'
-import { Numeric, Palette, StyleControls } from './StyleControls'
+import { Numeric, StyleControls } from './StyleControls'
 import ObjectToolbar from './ObjectToolbar'
 import type { PdfRegion } from '../pdf/pdfRegion'
 import WorkspaceIcon from '../WorkspaceIcon'
 
 const tools = [
   ['select', '选择', 'M4 2l12 9-6 1-3 6z'],
-  ['pan', '平移', 'M6 10V5a1.4 1.4 0 0 1 3 0v4-6a1.4 1.4 0 0 1 3 0v6-4a1.4 1.4 0 0 1 3 0v5-2a1.4 1.4 0 0 1 3 0v4q0 6-7 6H9q-2 0-4-3l-3-4q-1-3 2-2l2 2'],
   ['pen', '画笔', 'M3 17l2-8 7-5 4 4-5 7z M12 4l2-2 4 4-2 2 M3 17l5-5 M9 11h.1'],
   ['highlighter', '荧光笔', 'M3 15l4-4 3 3-4 3H3z M6 10l8-8 4 4-8 8z M10 18h7'],
   ['eraser', '橡皮擦', 'M3 12l9-10 6 6-8 9H7z M7 8l6 6 M10 17h7'],
@@ -32,10 +33,25 @@ type Controls = Omit<EditorSnapshot, 'viewport'>
 function ToolOptions({ editor, state }: { editor: NoteEditor; state: Controls }) {
   const { tool, nib, color, brushSize, inkOnly } = state
   const pen = tool === 'pen'
-  const ink = pen || tool === 'highlighter'
   const shape = isGeometry(tool)
   const text = tool === 'text'
-  if (tool === 'select') return null
+  const { lasso, excluded } = state.preferences
+  if (tool === 'pan') return <div className="card-tool-bar card-settings">
+    <button onClick={() => editor.setTool('pen')}>退出平移</button>
+  </div>
+  if (tool === 'select') return <div className="card-tool-bar card-settings selection-options" role="group" aria-label="选择选项">
+    <div className="card-option card-segment">
+      <button aria-pressed={!lasso} onClick={() => editor.setPreferences({ lasso: false })}>矩形框选</button>
+      <button title="仅限触控笔，鼠标仍使用矩形框选" aria-pressed={lasso} onClick={() => editor.setPreferences({ lasso: true })}>自由套索</button>
+    </div>
+    <div className="card-option selection-filters">
+      {(Object.keys(categories) as Category[]).map(key => <label key={key}>
+        <input type="checkbox" checked={!excluded.includes(key)} onChange={event => editor.setPreferences({
+          excluded: event.target.checked ? excluded.filter(k => k !== key) : [...excluded, key],
+        })} />{categories[key]}
+      </label>)}
+    </div>
+  </div>
 
   return <div className="card-tool-bar card-settings" role="group" aria-label="工具选项">
     {pen && <select aria-label="笔型" value={nib}
@@ -55,18 +71,8 @@ function ToolOptions({ editor, state }: { editor: NoteEditor; state: Controls })
       <button aria-pressed={!inkOnly} onClick={() => editor.setInkOnly(false)}>全部对象</button>
       <button aria-pressed={inkOnly} onClick={() => editor.setInkOnly(true)}>仅笔迹</button>
     </div>}
-    {tool === 'pan' && <label className="card-option">
-      <input type="checkbox" checked={state.twoFingerPan} onChange={event => editor.setTwoFingerPan(event.target.checked)} />
-      仅双指平移
-    </label>}
-    {(ink || text) && <Palette color={color} change={color => editor.setBrush({ color })} />}
-    {(ink || text) && <label className="card-option card-range">
-      {text ? '字号' : '粗细'}
-      <input aria-label={text ? '字号' : '粗细'} type="range" min={text ? 8 : 1}
-        max={text ? 80 : 20} step={text ? 1 : 0.5} value={brushSize}
-        onChange={event => editor.setBrush({ size: Number(event.target.value) })} />
-      <output>{brushSize}</output>
-    </label>}
+    {(pen || text || tool === 'highlighter') &&
+      <PenPresets key={tool} editor={editor} presets={state.preferences[tool]} text={text} />}
   </div>
 }
 
@@ -106,6 +112,7 @@ export default function CardToolbar({ editor, open, insert, adjust, cards, follo
       setChoosing(!choosing || !!state.selection.length)
     } else {
       setChoosing(false)
+      if (tool === 'select' && state.tool === 'select' && state.selection.length) editor.select([])
       if (shapes.includes(tool)) setLast(tool)
       editor.setTool(tool)
     }
@@ -149,7 +156,8 @@ export default function CardToolbar({ editor, open, insert, adjust, cards, follo
           }}>
           <svg width="20" height="20" viewBox={tool === 'shapes' ? '0 0 24 24' : '0 0 20 20'} fill="none" stroke="currentColor"
             strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d={tool === 'shapes' ? icons[shapes.indexOf(current)] : path} />
+            <path d={tool === 'shapes' ? icons[shapes.indexOf(current)] :
+              tool === 'select' && state.preferences.lasso ? 'M6 13C-1 10 2 3 10 3S21 12 12 14Q6 16 6 13Q7 10 9 13Q12 17 5 18' : path} />
           </svg>
         </button>)}
         <button className="tool-button" title="插入链接" aria-label="插入链接" aria-expanded={linkId === ''}
