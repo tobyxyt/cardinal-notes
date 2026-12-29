@@ -1,8 +1,9 @@
-import type { NoteObject } from '../editor'
+import { textObject, type TextData } from '../editor/objects'
+import type { NoteObject, ObjectData } from '../editor'
 import type { PdfLink, PdfRegion, PdfRegionReference } from '../pdf/pdfRegion'
 
 export type LinkTarget = { kind: 'card'; cardId: string } | PdfLink
-export type LinkData = { link: LinkTarget; linkLabel: string }
+export type LinkData = TextData & { link: LinkTarget }
 export type Connection = [string, string]
 export type References = { pdf: PdfRegionReference[]; pairs: Connection[] }
 export type Source = PdfRegion | LinkTarget
@@ -16,27 +17,27 @@ export function validTarget(value: unknown): value is LinkTarget {
     (t.kind === 'page' || (t.kind === 'position' && Number.isFinite(t.x) && Number.isFinite(t.y)))
 }
 
-export function validLinkData(data: Record<string, unknown>): data is LinkData {
-  return validTarget(data.link) && typeof data.linkLabel === 'string' &&
-    data.linkLabel.trim().length > 0 && data.linkLabel.length <= 160
+export function validLinkData(data: ObjectData): data is LinkData {
+  return validTarget(data.link) && textObject.validate(data)
 }
 
 export function linkOf(object: NoteObject) {
-  return validTarget(object.data.link) ? object.data.link : undefined
+  return object.type === 'link' && validTarget(object.data.link) ? object.data.link : undefined
 }
 
-// Upgrade the earlier labels on tiny PDF regions and the old Card-only object.
+export function linkData(link: LinkTarget, text: string): LinkData {
+  return { link, text, fontSize: 17, color: '#5747ad' }
+}
+
 export function normalizeLink(object: NoteObject): NoteObject {
   const { type, data } = object
-  if (typeof data.linkLabel !== 'string' || data.link !== undefined) return object
-  let link: LinkTarget
-  if (type === 'card-link' && typeof data.cardId === 'string') {
-    link = { kind: 'card', cardId: data.cardId }
-  } else if (type === 'pdf-region') {
-    const { pdfId, pageNumber, xMin, xMax, yMin, yMax } = data as PdfRegion
-    link = { kind: 'position', pdfId, pageNumber, x: (xMin+xMax)/2, y: (yMin+yMax)/2 }
-  } else return object
-  return { ...object, type: 'link', data: { link, linkLabel: data.linkLabel } }
+  if (type === 'link') {
+    return typeof data.linkLabel === 'string' && validTarget(data.link)
+      ? { ...object, data: linkData(data.link, data.linkLabel) } : object
+  }
+  if (data.link === undefined) return object
+  const { link, ...rest } = data
+  return { ...object, data: rest }
 }
 
 export function connectedIds(pairs: Connection[], current: string) {

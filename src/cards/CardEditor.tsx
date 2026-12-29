@@ -5,7 +5,7 @@ import type { Card } from './cardStorage'
 import { openCanvas } from './canvasPersistence'
 import { allowReferenceWrites } from './pdfReferenceIndex'
 import { linkDefinition } from './CanvasLink'
-import { validTarget, type LinkTarget, type PickPdf } from './links'
+import { type LinkTarget, type PickPdf } from './links'
 import { pdfRegionDefinition } from './PdfRegionShape'
 import PaperControls from './PaperControls'
 import CardToolbar from './CardToolbar'
@@ -56,11 +56,6 @@ export default function CardEditor(props: Props) {
         if (disposed) return
         current = createEditor(element, {
           document: session.data.document, externalPaper: true,
-          activateLink: data => {
-            if (!validTarget(data.link)) return false
-            follow(data.link)
-            return true
-          },
           selectionColor: getComputedStyle(element).getPropertyValue('--focus').trim(),
         })
         current.registerObject(pdfRegionDefinition(region => callbacks.current.onOpenPdfSource(region)))

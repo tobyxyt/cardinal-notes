@@ -7,7 +7,7 @@ import { readReferenceObjects, waitForCanvasSaves } from './canvasPersistence'
 // A cache entry exists only after reading committed records with no editor holding
 // the shared lock. Each editor invalidates it before the editor can start writing.
 // Participating tabs must run this protocol; the cache doesn't cover external DB writers.
-export const REFERENCE_INDEX_PREFIX = datasetKey('pdf-reference-index:v3:')
+export const REFERENCE_INDEX_PREFIX = datasetKey('pdf-reference-index:v4:')
 const indexKey = (key: string) => REFERENCE_INDEX_PREFIX + key
 const writerLock = (key: string) => datasetKey('pdf-reference-writer:' + key)
 export const REFERENCE_CHANGE = datasetKey('pdf-region-changes')
@@ -38,8 +38,7 @@ export function sourcesIn(objects: readonly NoteObject[]): Source[] {
 }
 
 async function savedSources(key: string): Promise<Source[]> {
-  const { objects, links } = await readReferenceObjects(key)
-  return [...objects.flatMap(record => regionIn(record) ?? []), ...links]
+  return sourcesIn(await readReferenceObjects(key))
 }
 
 function readIndex(key: string): Source[] | undefined {

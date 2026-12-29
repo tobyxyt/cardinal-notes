@@ -183,6 +183,11 @@
 .geometry-handle[data-vertex]::after {
   border-radius: 50%; width: 12px; height: 12px; border: 2px solid white; box-shadow: 0 0 0 1px var(--focus);
 }
+.geometry-handle[data-edge] { width: 14px; cursor: ew-resize; }
+.geometry-handle[data-edge]::after {
+  width: 6px; height: 12px; transform: none; border: 1.5px solid var(--focus);
+  border-radius: 4px; background: white;
+}
 .geometry-handle:active { cursor: grabbing; }
 @media (pointer: coarse) {
   .geometry-handle { width: 34px; height: 34px; }

@@ -29,6 +29,17 @@ export type Bounds = (id: string) => Box | undefined
 const distance = (a: Point, b: Point) => Math.hypot(a.x-b.x, a.y-b.y)
 const middle = (a: Point, b: Point) => ({ x: (a.x+b.x)/2, y: (a.y+b.y)/2 })
 
+// Rectangular objects share one outline for ports and rotation guides.
+// True polygons supply their own vertices. Ellipses only expose the four extrema.
+export function snapOutline(o: NoteObject, box?: Box) {
+  const d = o.data as ShapeData
+  if (['triangle','diamond','parallelogram','trapezoid'].includes(o.type)) return vertices(o.type,d)
+  const frame = shapes.includes(o.type) ? { x: 0, y: 0, width: d.width, height: d.height } : box
+  if (!frame) return []
+  const { x, y, width: w, height: h } = frame
+  return [{ x,y }, { x:x+w,y }, { x:x+w,y:y+h }, { x,y:y+h }]
+}
+
 export function anchors(o: NoteObject, bounds: Bounds) {
   const { type, transform, id } = o
   const result: Anchor[] = []
@@ -40,19 +51,14 @@ export function anchors(o: NoteObject, bounds: Bounds) {
     add(line.start, 'vertex')
     add(line.end, 'vertex', 1)
     add(line.mid, 'middle')
-  } else if (shapes.includes(type) || ['text','image','pdf-region'].includes(type)) {
-    const d = o.data as ShapeData
-    const box = shapes.includes(type) ? { x: 0, y: 0, width: d.width, height: d.height } : bounds(id)
-    if (!box) return result
-    const { x, y, width: w, height: h } = box
+  } else {
     const round = type === 'circle' || type === 'ellipse'
-    const points = ['triangle','diamond','parallelogram','trapezoid'].includes(type) ? vertices(type,d)
-      : [{ x,y }, { x:x+w,y }, { x:x+w,y:y+h }, { x,y:y+h }]
+    const points = snapOutline(o, bounds(id))
     // Polygon area centroid, including asymmetric trapezoids.
     let area = 0, cx = 0, cy = 0
     points.forEach((p,i) => {
       const q = points[(i+1)%points.length]
-      if (!round && type !== 'text') add(p, 'vertex', i)
+      if (!round) add(p, 'vertex', i)
       add(middle(p,q), 'middle', i)
       const cross = p.x*q.y-q.x*p.y
       area += cross
@@ -70,25 +76,27 @@ export const snapRadius = (prefs: SnapSettings, pointer: string, zoom: number) =
 export type SnapResult = { point: Point; link: Link | null; anchor?: Anchor }
 export type Snap = (p: Point, origin?: Point) => SnapResult
 
-// Candidate positions stay fixed for a single endpoint drag. Do not bind a line
-// to one of its own dependents, even through a chain of connected lines.
+// Exclude the dragged object and any lines that follow it, including chains.
+export function snapTargets(objects: readonly NoteObject[], exclude: string) {
+  if (!exclude) return objects
+  const excluded = new Set([exclude])
+  const children = new Map<string,string[]>()
+  for (const o of objects) if (o.type === 'line') {
+    const d = o.data as LineData
+    for (const ref of [d.startLink, d.endLink]) if (ref) {
+      const ids = children.get(ref.id) ?? []
+      ids.push(o.id)
+      children.set(ref.id, ids)
+    }
+  }
+  for (const id of excluded) for (const child of children.get(id) ?? []) excluded.add(child)
+  return objects.filter(o => !excluded.has(o.id))
+}
+
 export function snapGesture(objects: readonly NoteObject[], bounds: Bounds, prefs: SnapSettings,
   view: Viewport, pointer: string, exclude: string, show: (points: Point[], hit?: Point, direction?: number) => void): Snap {
   if (!prefs.enabled) return point => ({ point, link: null })
-  const excluded = new Set([exclude])
-  const children = new Map<string,string[]>()
-  if (exclude) {
-    for (const o of objects) if (o.type === 'line') {
-      const d = o.data as LineData
-      for (const ref of [d.startLink, d.endLink]) if (ref) {
-        const ids = children.get(ref.id) ?? []
-        ids.push(o.id)
-        children.set(ref.id, ids)
-      }
-    }
-    for (const id of excluded) for (const child of children.get(id) ?? []) excluded.add(child)
-  }
-  const candidates = objects.flatMap(o => excluded.has(o.id) ? [] : anchors(o, bounds)).filter(a => prefs[a.kind])
+  const candidates = snapTargets(objects, exclude).flatMap(o => anchors(o, bounds)).filter(a => prefs[a.kind])
   const radius = snapRadius(prefs,pointer,view.zoom)
   let held: Anchor | undefined
   return (p, origin) => {

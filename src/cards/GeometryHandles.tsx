@@ -1,13 +1,30 @@
 import { useRef, useState, type PointerEvent } from 'react'
 import type { NoteEditor, NoteObject, Point, Viewport } from '../editor'
 import { adjustable, vertices, reshape, local, world, inset, limitRadius, linePoints, rounded, type LineData, type ShapeData } from '../editor/geometry'
+import { isText, type TextData } from '../editor/objects'
 import { clamp } from '../editor/paper'
 import type { Snap } from '../editor/snapping'
 
-type Handle = { name: string; point: Point; vertex?: number; endpoint?: 'start' | 'end'; change: (delta: Point) => NoteObject }
+type Handle = { edge?: number; name: string; point: Point; vertex?: number; endpoint?: 'start' | 'end'; change: (delta: Point) => NoteObject }
 
-function handles(object: NoteObject, view: Viewport): Handle[] {
+function handles(object: NoteObject, view: Viewport, editor: NoteEditor): Handle[] {
   const { type, transform } = object
+  if (isText(type)) {
+    const data = object.data as TextData
+    const box = editor.textBounds(object.id)
+    if (!box || !data.text) return []
+    const { width, height, textWidth } = box
+    return [true, false].map(left => ({
+      name: left ? '文本框左边缘' : '文本框右边缘',
+      edge: Math.max(10, height * Math.abs(transform.scaleY) * view.zoom - 14),
+      point: { x: left ? 0 : width, y: height/2 },
+      change(delta) {
+        const next = Math.max(12, textWidth + (left ? -delta.x : delta.x))
+        const origin = world(transform, { x: textWidth - next, y: 0 })
+        return { ...object, transform: left ? { ...transform, ...origin } : transform, data: { ...data, width: next } }
+      },
+    }))
+  }
   if (type === 'line') {
     const d = object.data as LineData
     const { start, mid, end } = linePoints(d)
@@ -84,13 +101,14 @@ export default function GeometryHandles({ editor, object, view, hide }: {
     }
   }
   const current = preview ?? object
-  return handles(current, view).map(handle => {
+  return handles(current, view, editor).map(handle => {
     const delta = world(current.transform, handle.point)
     const left = view.x + delta.x*view.zoom
     const top = view.y + delta.y*view.zoom
     return <button key={handle.name} className="geometry-handle" aria-label={handle.name} title={handle.name}
       data-letter={handle.name.startsWith('顶点 ') ? handle.name.slice(-1) : undefined}
-      data-end={!!handle.endpoint || undefined} data-vertex={handle.name.startsWith('顶点 ') || handle.name.startsWith('梯形') || undefined} style={{ left, top }}
+      data-end={!!handle.endpoint || undefined} data-vertex={handle.name.startsWith('顶点 ') || handle.name.startsWith('梯形') || undefined} style={handle.edge ? { left, top, height: handle.edge, transform: 'translate(-50%, -50%) rotate('+current.transform.rotation+'deg)' } : { left, top }}
+      data-edge={!!handle.edge || undefined}
       onPointerDown={e => {
         if (!e.isPrimary || e.button !== 0 || drag.current) return
         e.currentTarget.setPointerCapture(e.pointerId)

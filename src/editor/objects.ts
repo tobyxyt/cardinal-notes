@@ -2,20 +2,35 @@ import {goodNotesId,paintPencil,validPencil} from './goodnotes/adapter.js'
 import { Image, Path, Text } from 'leafer-ui'
 import type { IUI } from 'leafer-ui'
 import { number, positive } from './document.js'
-import type { ObjectData } from './document.js'
+import type { NoteObject, ObjectData } from './document.js'
 import type { ObjectDefinition } from './extensions.js'
 
 export type TextData = { text: string; color: string; fontSize: number; width?: number; align?: 'left' | 'center' | 'right' }
 type ImageData = { url: string; width: number; height: number }
 export type InkData = { path: string; color: string; opacity: number; algorithm: string; strokeWidth?: number }
 const color = (value: unknown) => typeof value === 'string' && /^#[\da-f]{6}$/i.test(value)
-const textAttrs = (d: TextData) => ({
+export const isText = (type?: string) => type === 'text' || type === 'link'
+export const arrowSize = (data: TextData) => data.fontSize * 1.4
+
+// Persist a corner resize in text units so the next edit uses the displayed
+// font size. An explicit wrap width scales together with the glyphs.
+export function bakeTextSize(object: NoteObject): NoteObject {
+  const { transform } = object
+  const factor = Math.abs(transform.scaleY)
+  if (factor === 1) return object
+  const data = { ...object.data as TextData }
+  data.fontSize *= factor
+  if (data.width) data.width *= factor
+  return { ...object, data, transform: { ...transform, scaleX: transform.scaleX/factor, scaleY: Math.sign(transform.scaleY) } }
+}
+
+export const textAttrs = (d: TextData) => ({
   text: d.text, fill: d.color, fontSize: d.fontSize, width: d.width, textAlign: d.align ?? 'left',
-  fontFamily: 'Arial, sans-serif', lineHeight: d.fontSize * 1.4, hitFill: 'all' as const,
+  fontFamily: 'Arial, sans-serif', lineHeight: d.fontSize * 1.4, hitBox: true,
 })
 export const textObject: ObjectDefinition<TextData> = {
   type: 'text',
-  editConfig: { resizeable: false, hideRotatePoints: true },
+  editConfig: { lockRatio: true, flipable: false, hideResizeLines: true, hideRotatePoints: true },
   validate: (d): d is TextData => typeof d.text === 'string' && color(d.color) && positive(d.fontSize)
     && (d.width === undefined || positive(d.width)) && (d.align === undefined || ['left','center','right'].includes(String(d.align))),
   render: ({ data }) => new Text(textAttrs(data)),

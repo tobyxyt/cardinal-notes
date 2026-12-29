@@ -8,7 +8,7 @@ const target = path.resolve(__dirname, '..')
 const tempRoot = fs.realpathSync(os.tmpdir())
 const scratch = fs.mkdtempSync(path.join(tempRoot, 'cardinal-reference-fixtures-'))
 const newDist = path.join(target, 'dist')
-const cachePrefix = 'cardinal-notes:pdf-reference-index:v3:'
+const cachePrefix = 'cardinal-notes:pdf-reference-index:v4:'
 const marker = (page) => page.locator('.pdf-history-mark')
 const timeout = { timeout: 12_000 }
 const pdfButton = (page, name) => page.locator('.pdf-file-list').getByRole('button', { name: name + '.pdf', exact: true })
@@ -1827,6 +1827,113 @@ async function verifyPdfViewer(browser, origin) {
   }
 }
 
+async function verifyTextAndLinkHandles(browser, origin) {
+  const page = await browser.newPage({ viewport: { width:1480, height:950 }, hasTouch:true })
+  const errors = []
+  page.on('pageerror', e => errors.push(e.message))
+  try {
+    page.setDefaultTimeout(5000)
+    await page.goto(origin)
+    await openGeneral(page)
+    await waitEditor(page)
+    const surface = page.locator('.card-surface')
+    const box = await surface.boundingBox()
+    const button = name => page.getByRole('button', { name, exact:true })
+    const ids = await surface.evaluate(({noteEditor:e}) => {
+      e.setViewport({x:40,y:60,zoom:1})
+      e.setSnapping({connected:true})
+      const data = {text:'文本测试 hello world',fontSize:24,color:'#5747ad'}
+      return [
+        e.addObject({type:'text',transform:{x:110,y:130},data}),
+        e.addObject({type:'link',transform:{x:110,y:325},data:{...data, link:{kind:'card',cardId:crypto.randomUUID()}}}),
+        e.addObject({type:'rectangle',transform:{x:390,y:470},data:{width:125,height:80,color:'#773333'}}),
+      ]
+    })
+    const objects = () => surface.evaluate(({noteEditor:e}) => e.committedDocument.objects)
+    const bounds = i => surface.evaluate(({noteEditor:e}, id) => e.textBounds(id), ids[i])
+    const select = i => surface.evaluate(({noteEditor:e}, id) => e.select([id]), ids[i])
+    const drag = async (x,y,dx,dy) => {
+      await page.mouse.move(x,y)
+      await page.mouse.down()
+      await page.mouse.move(x+dx,y+dy,{steps:8})
+      await page.mouse.up()
+    }
+    await button('选择').click()
+    await drag(box.x+220,box.y+401,283,228)
+    expect((await objects())[1].transform).toMatchObject({x:390,y:550})
+    await button('撤销').click()
+    await button('线条').click()
+    await expect(surface.locator('.snap-ports span')).toHaveCount(27)
+    const initial = await bounds(1)
+    await drag(box.x+151+initial.width,box.y+386,100,-80)
+    expect((await objects())[3].data.startLink).toEqual({id:ids[1],key:'vertex1'})
+    for (const i of [0,1]) {
+      await select(i)
+      const before = await bounds(i)
+      const right = await button('文本框右边缘').boundingBox()
+      await drag(right.x+right.width/2,right.y+right.height/2,-110,0)
+      const wrap = await bounds(i)
+      expect(wrap.height).toBeGreaterThan(before.height)
+      expect(wrap.width).toBeCloseTo(before.width-110,0)
+      expect((await objects())[i].data.fontSize).toBe(24)
+      const left = await button('文本框左边缘').boundingBox()
+      await drag(left.x+left.width/2,left.y+left.height/2,-30,0)
+      const narrower = (await objects())[i]
+      expect(narrower.transform.x).toBeCloseTo(80,0)
+      expect(narrower.data.fontSize).toBe(24)
+      const corner = await surface.evaluate(({noteEditor:e}) => {
+        const r = e.app.editor.editBox.resizePoints[4].getBounds('box','world')
+        return [r.x+r.width/2,r.y+r.height/2]
+      })
+      await drag(box.x+corner[0],box.y+corner[1],80,45)
+      const resized = (await objects())[i]
+      expect(resized.data.fontSize).toBeGreaterThan(30)
+      expect(resized.data.width / narrower.data.width).toBeCloseTo(resized.data.fontSize / 24,4)
+      expect(resized.transform).toMatchObject({scaleX:1,scaleY:1})
+      if (i === 1) expect((await objects())[3].transform.x).toBeCloseTo(resized.transform.x+(await bounds(i)).width)
+    }
+    await page.mouse.dblclick(box.x+215,box.y+410)
+    const field = page.locator('.card-text-input')
+    await expect(field).toBeFocused()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await field.fill('')
+    await field.press('Escape')
+    const empty = (await objects())[1]
+    expect(empty.data.text).toBe('')
+    const size = empty.data.fontSize*1.4
+    expect((await bounds(1)).height).toBeCloseTo(size)
+    expect((await bounds(1)).width).toBeCloseTo(size)
+    const cdp = await page.context().newCDPSession(page)
+    await surface.evaluate(({noteEditor:e}) => e.setSnapping({enabled:false}))
+    const center = { x:box.x+120+size/2, y:box.y+385+size/2 }
+    await cdp.send('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[center]})
+    await cdp.send('Input.dispatchTouchEvent', {type:'touchMove',touchPoints:[{...center,x:center.x+80}]})
+    await cdp.send('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]})
+    await expect(button('编辑链接')).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    expect((await objects())[1].transform.x).toBeCloseTo(empty.transform.x+80,0)
+    await button('撤销').click()
+    await page.touchscreen.tap(center.x,center.y)
+    await expect(page.getByRole('alert')).toContainText('链接的 Card 已被删除')
+    await page.reload()
+    await waitEditor(page)
+    expect((await objects())[1]).toEqual(empty)
+    await surface.evaluate(({noteEditor:e}, obj) => {
+      e.updateObject(obj.id, {data:{...obj.data,fontSize:17}})
+      e.select([obj.id])
+    }, empty)
+    const small = { x:box.x+132,y:box.y+397 }
+    await cdp.send('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[small]})
+    await cdp.send('Input.dispatchTouchEvent', {type:'touchMove',touchPoints:[{...small,y:small.y+45}]})
+    await cdp.send('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]})
+    const moved = (await objects())[1]
+    expect(moved.data.fontSize).toBe(17)
+    expect(moved.transform.y).toBeCloseTo(empty.transform.y+45,0)
+    expect(errors).toEqual([])
+    console.log('Text and Link wrap, corner scaling, snapping, connected lines and empty arrow activation passed.')
+  } finally { await page.context().close() }
+}
+
 async function verifyLinksAndPinch(browser, origin) {
   const page = await browser.newPage({ viewport: { width: 1480, height: 950 }, hasTouch: true })
   const errors = []
@@ -1861,15 +1968,21 @@ async function verifyLinksAndPinch(browser, origin) {
     await cardsHandle(page).click()
     await add.click()
     await page.getByLabel('链接到 Card').selectOption(first.id)
-    await button('链接文字').click()
-    await page.getByRole('textbox', { name: '链接文字' }).fill('参阅第一张')
-    await button('确定').click()
-    await expect.poll(async () => (await objects())[0]?.data.linkLabel).toBe('参阅第一张')
+    const field = page.locator('.card-text-input')
+    await button('编辑文字').click()
+    await field.fill('参阅第一张')
+    await field.press('Escape')
+    await expect.poll(async () => (await objects())[0]?.data.text).toBe('参阅第一张')
     await cardsHandle(page).click()
     await expect(disconnect).toBeDisabled()
     await expect(cardLinks.locator('.connection-row')).toHaveCount(1)
     await cardsHandle(page).click()
-    await button('打开链接').click()
+    const arrow = await surface.evaluate(({noteEditor:e}) => {
+      const {x,y,zoom} = e.getSnapshot().viewport
+      const t = e.committedDocument.objects[0].transform
+      return { x:x+(t.x+12)*zoom, y:y+(t.y+12)*zoom }
+    })
+    await surface.click({ position: arrow })
     await waitEditor(page, first.persistenceKey)
     expect(await surface.evaluate(({noteEditor:e}) => e.getSnapshot().viewport)).toEqual(view)
     await cardsHandle(page).click()
@@ -1882,17 +1995,20 @@ async function verifyLinksAndPinch(browser, origin) {
     const rect = await surface.evaluate(({noteEditor:e}) => e.addObject({ type:'rectangle',
       transform:{x:105,y:100}, data:{width:125,height:80,color:'#773333'} }))
     await select(rect)
-    await button('添加链接').click()
+    await expect(button('添加链接')).toHaveCount(0)
+    await expect(button('编辑链接')).toHaveCount(0)
+    await button('删除所选').click()
+    await add.click()
     await page.getByLabel('链接到 Card').selectOption(first.id)
+    const secondLink = (await objects())[1].id
     await select((await objects())[0].id)
-    await button('删除链接').click()
+    await button('删除所选').click()
     await cardsHandle(page).click()
     await expect(disconnect).toBeDisabled()
     await cardsHandle(page).click()
-    await select(rect)
-    await button('删除链接').click()
-    expect((await objects())[0].type).toBe('rectangle')
-    expect((await objects())[0].data.link).toBeUndefined()
+    await select(secondLink)
+    await button('删除所选').click()
+    expect(await objects()).toHaveLength(0)
     await cardsHandle(page).click()
     await expect(disconnect).toBeEnabled()
     await disconnect.click()
@@ -1940,7 +2056,7 @@ async function verifyLinksAndPinch(browser, origin) {
     expect(point.id).toBe(original.id)
     expect(point.data.link.kind).toBe('position')
     expect(Math.abs(point.data.link.x - 612*.42)).toBeLessThan(2)
-    expect(point.data.linkLabel).toContain('Sample')
+    expect(point.data.text).toContain('Sample')
     await cardsHandle(page).click()
     await expect(pdfLinks.locator('.linked-card-row')).toHaveCount(1)
     await button('PDF Connections').click()
@@ -2009,7 +2125,7 @@ async function verifyLinksAndPinch(browser, origin) {
       await field.press('Enter')
       await expect(field).toHaveValue(String(number))
     }
-    await select(rect)
+    await select(secondLink)
     await button('编辑链接').click()
     await button('链接到 PDF 页面').click()
     await go(3)
@@ -2401,6 +2517,7 @@ async function run() {
     expect(errors).toEqual([])
     console.log('Current ZIP round trip passed; forced activation failure preserved data; Card deletion removed only its own references after reload.')
     await verifyPdfViewer(browser, origin)
+    await verifyTextAndLinkHandles(browser, origin)
     await verifyLinksAndPinch(browser, origin)
     await verifyMixedInk(browser, origin)
   } finally {

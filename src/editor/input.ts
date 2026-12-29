@@ -20,7 +20,7 @@ interface InputTarget {
   setViewport(view: Viewport, cursor?: Point): void
   pointerMode(pan: boolean, type: string): 'pan' | 'select' | 'tool' | 'ink'
   begin(sample: PointerSample): ToolGesture | void
-  nativeEnd(cancelled: boolean): void
+  nativeEnd(cancelled: boolean, point?: Point): void
   key(event: KeyboardEvent): void
 }
 
@@ -357,7 +357,7 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
   doc.addEventListener('pointerup', event => {
     if (event.pointerId === nativeId) {
       nativeId = undefined
-      target.nativeEnd(false)
+      target.nativeEnd(false, local(event))
     }
   }, listen)
   doc.addEventListener('pointercancel', event => {

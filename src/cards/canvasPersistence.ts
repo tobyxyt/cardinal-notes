@@ -1,10 +1,10 @@
-import { linkOf, normalizeLink, type LinkTarget } from './links'
+import { normalizeLink } from './links'
 import type { NoteDocument, NoteEditor, NoteObject, Viewport } from '../editor'
 import { emptyDocument, parseDocument } from '../editor/document'
 
 export type CanvasData = { document: NoteDocument; viewport: Viewport }
 export type LiveCanvas = CanvasData & { persistenceKey: string }
-type Header = Pick<NoteDocument, 'version' | 'paper'> & { order: string[]; token: string; links?: LinkTarget[] }
+type Header = Pick<NoteDocument, 'version' | 'paper'> & { order: string[]; token: string }
 type Loaded = { data: CanvasData; token?: string; legacy?: NoteObject[] }
 
 const stores = ['documents', 'objects', 'views']
@@ -92,13 +92,10 @@ function save(db: IDBDatabase, key: string, previous: Loaded, data: CanvasData) 
         if (changed) {
           const records = tx.objectStore('objects')
           const old = new Map(previous.data.document.objects.map(object => [object.id, object]))
-          // Use the original compound keys until the first edit rekeys legacy links.
+          // Rewrite normalized records on the first edit.
           for (const item of previous.legacy ?? []) old.set(item.id, item)
           const { version, paper, objects } = data.document
-          const links: LinkTarget[] = []
           const order = objects.map(object => {
-            const link = linkOf(object)
-            if (link) links.push(link)
             const before = old.get(object.id)
             if (before && before.type !== object.type) records.delete([key, before.type, before.id])
             if (before !== object) records.put(object, [key, object.type, object.id])
@@ -106,7 +103,7 @@ function save(db: IDBDatabase, key: string, previous: Loaded, data: CanvasData) 
             return object.id
           })
           for (const { type, id } of old.values()) records.delete([key, type, id])
-          headers.put({ version, paper, order, token, links }, key)
+          headers.put({ version, paper, order, token }, key)
         }
         tx.objectStore('views').put(data.viewport, key)
         done({ token, data, legacy: changed ? undefined : previous.legacy })
@@ -135,22 +132,14 @@ export async function readCanvas(key: string) {
   return token ? data : null
 }
 
-// Link targets are small and committed atomically with the object delta.
+// Standalone links and PDF regions have their own indexed key ranges.
 export async function readReferenceObjects(key: string) {
   await waitForCanvasSaves(key)
-  return transaction<{ objects: NoteObject[]; links: LinkTarget[] }>(await database(), 'readonly', (tx, done) => {
-    const header = tx.objectStore('documents').get(key)
+  return transaction<NoteObject[]>(await database(), 'readonly', (tx, done) => {
     const records = tx.objectStore('objects')
-    const request = records.getAll(range(key, 'pdf-region'))
-    request.onsuccess = () => {
-      const links = (header.result as Header | undefined)?.links
-      if (links) return done({ objects: request.result, links })
-      const legacy = records.getAll(range(key, 'card-link'))
-      legacy.onsuccess = () => {
-        const objects: NoteObject[] = request.result.concat(legacy.result).map(normalizeLink)
-        done({ objects, links: objects.flatMap(o => linkOf(o) ?? []) })
-      }
-    }
+    const regions = records.getAll(range(key, 'pdf-region'))
+    const links = records.getAll(range(key, 'link'))
+    links.onsuccess = () => done(regions.result.concat(links.result))
   })
 }
 

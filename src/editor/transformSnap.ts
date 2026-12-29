@@ -1,6 +1,6 @@
 import type { NoteObject, Point, Transform } from './document.js'
-import { shapes, vertices, world, local, type ShapeData, type LineData } from './geometry.js'
-import { anchors, snapRadius, type Bounds, type Box, type SnapSettings } from './snapping.js'
+import { world, local } from './geometry.js'
+import { anchors, snapOutline, snapTargets, snapRadius, type Bounds, type Box, type SnapSettings } from './snapping.js'
 
 export type Guide = { at: Point; angle: number }
 export type DrawGuides = (guides: Guide[], hit?: Point) => void
@@ -31,11 +31,8 @@ function angleLatch(step: number) {
 }
 
 export function rotationSnap(o: NoteObject, box: Box, prefs: SnapSettings, show: DrawGuides) {
-  const edges = prefs.edge && ['triangle','diamond','parallelogram','trapezoid','square','rectangle'].includes(o.type)
-  const d = o.data as ShapeData
-  const points = !edges ? [] : ['rectangle','square'].includes(o.type)
-    ? [{x:0,y:0},{x:d.width,y:0},{x:d.width,y:d.height},{x:0,y:d.height}]
-    : vertices(o.type,d)
+  const edges = prefs.edge && !['line','circle','ellipse'].includes(o.type)
+  const points = edges ? snapOutline(o,box) : []
   const pivot = { x:box.x+box.width/2, y:box.y+box.height/2 }
   const center = world(o.transform,pivot)
   const base = { ...o.transform, rotation:0 }
@@ -123,28 +120,23 @@ const axisValues = (b: Box, axis: 'x' | 'y') => {
   const size = axis === 'x' ? b.width : b.height
   return [b[axis],b[axis]+size/2,b[axis]+size]
 }
-function movable(type: string) {
-  return shapes.includes(type) || ['text','image','pdf-region'].includes(type)
-}
 
 // All coordinates are in document units. Targets are collected once per drag.
 // Lines following this object must not pull the object back to its own start.
 export function moveSnap(o: NoteObject, objects: readonly NoteObject[], bounds: Bounds, frame: Bounds,
   prefs: SnapSettings, pointer: string, zoom: number, show: DrawGuides) {
   const initial = frame(o.id)
-  if (!prefs.enabled || !movable(o.type) || !initial) return
+  if (!prefs.enabled || !initial) return
   // Leafer mutates its layout bounds in place while dragging.
   const box = { ...initial }
-  const targets = objects.filter(other => {
-    if (other.id === o.id) return false
-    if (other.type !== 'line') return movable(other.type)
-    const line = other.data as LineData
-    return line.startLink?.id !== o.id && line.endLink?.id !== o.id
-  })
+  const targets = snapTargets(objects, o.id)
   const points = (item: NoteObject) => anchors(item,bounds).filter(p => prefs[p.kind])
   const source = prefs.geometry ? points(o) : []
   const candidates = prefs.geometry ? targets.flatMap(points) : []
-  const boxes = prefs.align ? targets.flatMap(t => t.type === 'line' ? [] : frame(t.id) ?? []) : []
+  const boxes = prefs.align ? targets.flatMap(t => frame(t.id) ?? []) : []
+  const targetsByAxis = axes.map(axis => ({
+    axis, initial: axisValues(box,axis), targets: boxes.map(b => axisValues(b,axis)),
+  }))
   const radius = snapRadius(prefs,pointer,zoom)
   return (position: Point) => {
     const delta = { x:position.x-o.transform.x,y:position.y-o.transform.y }
@@ -164,15 +156,15 @@ export function moveSnap(o: NoteObject, objects: readonly NoteObject[], bounds: 
     }
     const guides: Guide[] = []
     const result = { ...position }
-    for (const axis of axes) {
-      const values = axisValues(box,axis).map(v => v+delta[axis])
+    for (const { axis, initial, targets } of targetsByAxis) {
+      const values = initial.map(v => v+delta[axis])
       let offset = Infinity
       let at = 0
-      for (const b of boxes) {
-        const target = axisValues(b,axis)
-        for (const [i,v] of values.entries()) for (const [j,w] of target.entries()) {
+      for (const target of targets) {
+        for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
           if ((i === 1) !== (j === 1)) continue
-          if (Math.abs(w-v) < Math.abs(offset)) { offset = w-v; at = w }
+          const diff = target[j] - values[i]
+          if (Math.abs(diff) < Math.abs(offset)) { offset = diff; at = target[j] }
         }
       }
       if (Math.abs(offset) <= radius) {

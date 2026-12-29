@@ -19,6 +19,12 @@ export function hitHandle(start: Point, circle: IUI, corners: IUI[]) {
       index = i
     }
   }
+  // Keep the middle of small objects (e.g. a lone link arrow) draggable
+  // even when the four touch targets overlap there.
+  if (index >= 0 && index < 8) {
+    const a = center(corners[0]), b = center(corners[4])
+    if (nearest > Math.hypot(a.x-b.x, a.y-b.y)/3) return -1
+  }
   return index
 }
 

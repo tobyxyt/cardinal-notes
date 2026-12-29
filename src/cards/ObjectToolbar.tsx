@@ -4,6 +4,7 @@ import { bakeSize, setAngles, triangleAngles, reshape, vertices, type LineData, 
 import { clamp } from '../editor/paper'
 import type { PdfRegion } from '../pdf/pdfRegion'
 import WorkspaceIcon from '../WorkspaceIcon'
+import { isText } from '../editor/objects'
 import { linkOf, type LinkTarget } from './links'
 import { regionIn } from './pdfReferenceIndex'
 import GeometryHandles from './GeometryHandles'
@@ -73,17 +74,9 @@ function Properties({ object, editor, open, adjust, follow, editLink }: Props & 
   }
   const region = regionIn(object)
   const link = linkOf(object)
-  function unlink() {
-    if (type === 'link') editor.removeObjects([id])
-    else {
-      const next = { ...data }
-      delete next.link
-      editor.updateObject(id, { data: next })
-    }
-  }
   const shape = shapes.includes(type)
   const line = type === 'line'
-  const text = type === 'text'
+  const text = isText(type)
   const uniform = equalSides(type)
   const d = data as ShapeData
   const mode = shape ? 'shape' : line ? 'line' : text ? 'text' : data.nib === 'highlighter' ? 'marker' : 'ink'
@@ -140,19 +133,7 @@ function Properties({ object, editor, open, adjust, follow, editLink }: Props & 
       </select></div>}
     </>}
     {link && <button className="text-button" onClick={() => follow(link)}>打开链接</button>}
-    {icon(link ? '编辑链接' : '添加链接', 'M8 6l3-3a4.25 4.25 0 0 1 6 6l-3 3M6 8l-3 3a4.25 4.25 0 0 0 6 6l3-3M7 13l6-6', () => editLink(id))}
-    {link && icon('删除链接','M8 6l3-3a4 4 0 0 1 6 6l-2 2M12 14l-3 3a4 4 0 0 1-6-6l2-2M3 3l14 14', unlink)}
-    {type === 'link' && <>
-      <button className="text-button" onClick={() => toggle('链接文字')}>链接文字</button>
-      {panel === '链接文字' && <form className="object-panel" onSubmit={event => {
-        event.preventDefault()
-        const linkLabel = String(new FormData(event.currentTarget).get('label')).trim()
-        if (linkLabel) { patch({ linkLabel }); setPanel('') }
-      }}>
-        <input aria-label="链接文字" name="label" maxLength={160} required autoFocus defaultValue={String(data.linkLabel)} />
-        <button className="text-button">确定</button>
-      </form>}
-    </>}
+    {link && icon('编辑链接', 'M8 6l3-3a4.25 4.25 0 0 1 6 6l-3 3M6 8l-3 3a4.25 4.25 0 0 0 6 6l3-3M7 13l6-6', () => editLink(id))}
     {region && <>
       <button className="text-button" onClick={() => adjust(id, region)}>调整选区</button>
       <button className="text-button" onClick={() => open(region)}>跳转到 PDF 来源</button>
@@ -217,7 +198,7 @@ export default function ObjectToolbar(props: Props) {
   })
   return <>
     {object && (tool === 'select' || isGeometry(tool)) && (tool !== 'line' || object.type === 'line') &&
-      isGeometry(object.type) && !transforming && <GeometryHandles key={object.id}
+      (isGeometry(object.type) || isText(object.type)) && !transforming && <GeometryHandles key={object.id}
       object={object} view={viewport} editor={editor} hide={setBusy} />}
     <div ref={ref} className="card-tool-bar card-settings object-toolbar" role="group" aria-label="对象属性">
       {object && <Properties {...props} object={object} key={object.id} />}

@@ -15,10 +15,10 @@ import type { NoteDocument, NoteObject, ObjectData, Paper, Point, Transform } fr
 import type { DrawingTool, Draft, InkAlgorithm, ObjectDefinition, PointerSample, ToolGesture } from './extensions.js'
 import { attachInput, zoomAt } from './input.js'
 import type { FingerDrag, Viewport } from './input.js'
-import { imageObject, inkObject, textObject, type TextData } from './objects.js'
+import { arrowSize, bakeTextSize, imageObject, inkObject, isText, textObject, type TextData } from './objects.js'
 import { builtInTools } from './tools.js'
 
-export interface EditorOptions { activateLink?: (data: ObjectData) => boolean; document?: NoteDocument; tool?: string; infinite?: boolean; externalPaper?: boolean; selectionColor?: string }
+export interface EditorOptions { document?: NoteDocument; tool?: string; infinite?: boolean; externalPaper?: boolean; selectionColor?: string }
 export interface EditorSnapshot {
   readonly tool: string
   readonly color: string
@@ -102,13 +102,11 @@ export class NoteEditor {
   private viewport: Viewport = { x: 0, y: 0, zoom: 1 }
   private preview?: Mounted
   private dirty = new Set<string>()
-  private activateLink?: EditorOptions['activateLink']
   private restoreHost: () => void
   private destroyed = false
   private observer?: EditorObserver
 
   constructor(private host: HTMLElement, options: EditorOptions = {}) {
-    this.activateLink = options.activateLink
     this.tiles = new InkTiles(this.content, node => this.getNodeObject(node), () => this.dirty.size > 0 || this.previewingShape, !!options.externalPaper)
     this.overlay = new SnapOverlay(host)
     this.finite = !options.infinite
@@ -158,13 +156,8 @@ export class NoteEditor {
         beforeEditInner: ({ target }) => {
           if (this.tool !== 'select') return false
           const object = this.getNodeObject(target)
-          if (object && this.activateLink?.(object.data)) return false
-          const definition = this.nodes.get(this.ids.get(target) ?? '')?.definition
-          if (object && definition?.activate) {
-            this.editObject(object.id)
-            return false
-          }
-          if (object?.type === 'text') this.startText(this.press, object)
+          if (object && isText(object.type)) this.startText(this.press, object)
+          else if (object) this.editObject(object.id)
           return false
         },
       },
@@ -213,7 +206,12 @@ export class NoteEditor {
       pointerMode: pan => pan || this.tool === 'pan' ? 'pan' : this.tool === 'select' ? 'select'
         : this.tool === 'pen' || this.tool === 'highlighter' ? 'ink' : 'tool',
       begin: sample => this.beginTool(sample),
-      nativeEnd: cancelled => this.finishTransform(cancelled),
+      nativeEnd: (cancelled, up) => {
+        const click = !cancelled && !this.dirty.size && up && this.press &&
+          Math.hypot(up.x-this.press.x,up.y-this.press.y) < 5
+        this.finishTransform(cancelled)
+        if (click && !this.textInput) this.hitArrow(up)
+      },
       key: event => this.handleKey(event),
     })
     // Drain coalesced input before Leafer paints, not on a second frame.
@@ -542,6 +540,18 @@ export class NoteEditor {
     editor.select(hit)
   }
 
+  private hitArrow(point: Point, hit = this.touchHit(point)) {
+    const object = hit && this.getNodeObject(hit)
+    if (object?.type !== 'link') return false
+    const { x, y, zoom } = this.viewport
+    const p = local(object.transform, { x: (point.x-x)/zoom, y: (point.y-y)/zoom })
+    const size = arrowSize(object.data as TextData)
+    if (p.x < 0 || p.y < 0 || p.x >= size || p.y >= size) return false
+    this.lastTap = undefined
+    this.activate(object.id)
+    return true
+  }
+
   private tap(point: Point) {
     this.textInput?.close()
     const hit = this.touchHit(point)
@@ -549,12 +559,9 @@ export class NoteEditor {
     const time = performance.now()
     const repeat = this.lastTap && this.lastTap.id === object?.id && time - this.lastTap.time < 400
     this.lastTap = object ? { id: object.id, time } : undefined
-    if (this.tool === 'select' && repeat && object && this.activateLink?.(object.data)) {
-      this.lastTap = undefined
-      return
-    }
-    if (this.tool === 'text' || this.tool === 'select' && repeat && object?.type === 'text') {
-      this.startText(point, object?.type === 'text' ? object : undefined)
+    if (this.tool !== 'pan' && this.hitArrow(point, hit)) return
+    if (this.tool === 'text' || this.tool === 'select' && repeat && isText(object?.type)) {
+      this.startText(point, isText(object?.type) ? object : undefined)
     } else if (repeat && object && this.tool === 'select' && this.nodes.get(object.id)?.definition?.activate) {
       this.lastTap = undefined
       this.editObject(object.id)
@@ -571,12 +578,14 @@ export class NoteEditor {
     const entry = object && this.nodes.get(object.id)
     this.clearTouchSelection()
     if (entry) entry.node.visible = false
-    this.textInput = openText(this.host, data, transform, this.viewport, point, text => {
+    const link = object?.type === 'link'
+    const origin = link ? { ...transform, ...world(transform, { x: arrowSize(data), y: 0 }) } : transform
+    this.textInput = openText(this.host, data, origin, this.viewport, point, text => {
       this.textInput = undefined
       if (entry) entry.node.visible = true
       if (text === data.text) return
       if (object) {
-        if (text) this.replaceObject(object.id, { data: { ...data, text } })
+        if (text || link) this.replaceObject(object.id, { data: { ...data, text } })
         else this.removeObjects([object.id])
       } else if (text) {
         const created = this.makeObject({ type: 'text', transform, data: { ...data, text } })
@@ -592,17 +601,24 @@ export class NoteEditor {
       if (!hit || this.getNodeObject(hit)?.type === 'ink') return
       if (!editor.hasItem(hit)) this.choose(hit)
     }
-    if (!editor.editing || editor.innerEditing) return
+    if (editor.innerEditing || (!editor.editing && this.tool !== 'select')) return
     const { circle, resizePoints } = editor.editBox
-    const type = editor.single && this.getNodeObject(editor.list[0])?.type
+    const type = editor.editing && editor.single && this.getNodeObject(editor.list[0])?.type
     const handle = this.tool !== 'line' && type && type !== 'line' ? hitHandle(start, circle, resizePoints) : -1
-    if (handle < 0 || (type === 'text' && handle !== 8)) {
+    if (handle < 0) {
       const hit = this.touchHit(start)
-      if (!hit || !editor.hasItem(hit)) return
+      if (!hit) return
+      if (!editor.hasItem(hit)) {
+        // An arrow-only link has no label to tap for selection. A finger drag
+        // can pick it up directly without activating the destination.
+        const object = this.getNodeObject(hit)
+        if (this.tool !== 'select' || object?.type !== 'link' || object.data.text) return
+        this.choose(hit)
+      }
     }
     const items = editor.list.map(node => ({ node, object: this.getNodeObject(node)! }))
     const { zoom } = this.viewport
-    const resize = handle < 0 || (type === 'text' && handle !== 8) ? null : handleDrag(items[0].node, items[0].object.transform,
+    const resize = handle < 0 ? null : handleDrag(items[0].node, items[0].object.transform,
       handle, start, zoom, shapes.includes(items[0].object.type) ? lockAspect(items[0].object.type) : !!editor.config.lockRatio,
       angle => this.snapRotation(items[0].object,angle))
     return {
@@ -649,8 +665,13 @@ export class NoteEditor {
 
   editObject(id: string) {
     const entry = this.nodes.get(id)
-    if (entry?.object.type === 'text') this.startText(undefined, entry.object)
-    else if (entry?.definition?.activate) {
+    if (entry && isText(entry.object.type)) this.startText(undefined, entry.object)
+    else this.activate(id)
+  }
+
+  private activate(id: string) {
+    const entry = this.nodes.get(id)
+    if (entry?.definition?.activate) {
       entry.definition.activate(structuredClone(entry.object), { updateData: data => {
         if (this.nodes.has(id)) this.updateObject(id, { data })
       } })
@@ -658,7 +679,16 @@ export class NoteEditor {
   }
 
   textWidth(id: string) {
-    return this.nodes.get(id)?.node.boxBounds.width ?? 12
+    return Math.max(12, this.textBounds(id)?.textWidth ?? 0)
+  }
+
+  textBounds(id: string) {
+    const entry = this.nodes.get(id)
+    if (!entry) return
+    this.app.tree.updateLayout()
+    const { width, height } = entry.node.boxBounds
+    const padding = entry.object.type === 'link' ? arrowSize(entry.object.data as TextData) : 0
+    return { width, height, textWidth: width - padding }
   }
 
   selectionBounds() {
@@ -675,13 +705,13 @@ export class NoteEditor {
   // document history, so a long drag still undoes and persists as one edit.
   previewGeometry(id: string, preview?: NoteObject) {
     const entry = this.nodes.get(id)
-    if (!entry || !isGeometry(entry.object.type)) return
+    if (!entry || !(isGeometry(entry.object.type) || isText(entry.object.type))) return
     this.previewingShape = !!preview
     const value = preview ?? entry.object
     entry.definition?.update?.(entry.node, value)
     entry.node.set(value.transform)
-    this.previewConnections(value)
     this.app.tree.updateLayout()
+    this.previewConnections(value)
     this.app.editor.updateEditBox()
   }
 
@@ -967,7 +997,7 @@ export class NoteEditor {
         if (Math.hypot(up.x-start.x, up.y-start.y)*this.viewport.zoom > 5) return
         const hit = this.touchHit(origin)
         const existing = hit && this.getNodeObject(hit)
-        this.startText(origin, existing?.type === 'text' ? existing : undefined)
+        if (!this.hitArrow(origin, hit)) this.startText(origin, isText(existing?.type) ? existing : undefined)
       } }
     }
     const snap = this.tool === 'line' ? this.beginSnap(start.pointerType) : undefined
@@ -1134,7 +1164,8 @@ export class NoteEditor {
           }
           return { ...object, transform, data }
         }
-        return bakeSize({ ...object, transform })
+        const next = { ...object, transform }
+        return isText(object.type) ? bakeTextSize(next) : bakeSize(next)
       }
       return object
     })

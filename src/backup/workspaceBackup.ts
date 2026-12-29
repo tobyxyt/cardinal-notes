@@ -105,7 +105,7 @@ async function verifyPdf(file: PdfFile, blob: Blob) {
 function verifyCanvas(canvas: CanvasData, title: string, pages: Map<string, number>) {
   const definitions = [...geometryObjects, textObject, inkObject, imageObject, { type: 'link', validate: validLinkData }]
   for (const { type, data } of canvas.document.objects) {
-    if (data.link !== undefined) {
+    if (type === 'link') {
       const link = data.link
       // Deleted Cards leave editable links, while referenced PDFs are protected.
       check(validTarget(link) && (link.kind === 'card' ? UUID.test(link.cardId) :
