@@ -70,15 +70,13 @@ function checkManifest(value: unknown): Manifest {
   }
 
   const pdfIds = new Set<string>()
-  const hashes = new Set<string>()
   for (const file of manifest.pdfs) {
     check(file && typeof file.id === 'string' && UUID.test(file.id) && !pdfIds.has(file.id) &&
       typeof file.name === 'string' && file.name && typeof file.hash === 'string' &&
-      /^[a-f0-9]{64}$/.test(file.hash) && !hashes.has(file.hash), 'PDF 清单无效、ID 重复或文件内容重复。')
+      /^[a-f0-9]{64}$/.test(file.hash), 'PDF 清单无效、ID 重复。')
     pdfIds.add(file.id)
-    hashes.add(file.hash)
   }
-  const library = validateLibrary(manifest.library, pdfIds)
+  const library = validateLibrary(manifest.library, pdfIds, cards)
   const workspaces = validateWorkspaces(manifest.workspaces)
   for (const session of workspaces.items) {
     check(session.card.ids.every((id) => cards.has(id)) && session.pdf.ids.every((id) => pdfIds.has(id)),
@@ -127,6 +125,8 @@ export async function exportWorkspace(live: LiveCanvas | null) {
     'pdf', new Set(pdfs.map(({ id }) => id)),
   ))
   const library = await navigator.locks.request(LIBRARY_KEY, readLibrary)
+  const ids = new Set(state.items.map(card => card.id))
+  library.cardPlacements = library.cardPlacements?.filter(item => ids.has(item.cardId))
   const manifest: Manifest = {
     format: FORMAT,
     version: VERSION,

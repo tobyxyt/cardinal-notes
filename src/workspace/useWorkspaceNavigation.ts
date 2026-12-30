@@ -3,13 +3,13 @@ import type { LibraryDocument } from '../library/Library'
 import type { useWorkspaceSessions } from './useWorkspaceSessions'
 import { changeSession, GENERAL_WORKSPACE, newWorkspace, showPane, updateTab, type WorkspaceData, type WorkspaceSession } from './workspaceStorage'
 
-export type Page = 'home' | 'library' | 'workspaces' | 'editor'
+export type Page = 'library' | 'workspaces' | 'editor'
 
-export function useWorkspaceNavigation({ lastUsedId, commit, update }: ReturnType<typeof useWorkspaceSessions>) {
-  const [page, setPage] = useState<Page>(() => lastUsedId ? 'editor' : 'home')
+export function useWorkspaceNavigation({ active, commit, update }: ReturnType<typeof useWorkspaceSessions>) {
+  const [page, setPage] = useState<Page>('editor')
   const navigation = useRef(0)
 
-  function goTo(page: Exclude<Page, 'editor'>) {
+  function goTo(page: Page) {
     navigation.current += 1
     setPage(page)
   }
@@ -42,15 +42,15 @@ export function useWorkspaceNavigation({ lastUsedId, commit, update }: ReturnTyp
     if (id === GENERAL_WORKSPACE ||
         !window.confirm('删除工作区「' + name + '」？只删除工作区配置，Library 文档会保留。')) return
     void commit((data) => ({
-      activeId: data.activeId === id ? null : data.activeId,
+      activeId: data.activeId === id ? GENERAL_WORKSPACE : data.activeId,
       items: data.items.filter((item) => item.id !== id),
     }))
   }
 
   function openLibraryDocument({ id, kind }: LibraryDocument) {
     void enterEditor((data) => ({
-      ...changeSession(data, GENERAL_WORKSPACE, (session) => showPane(updateTab(session, kind, id, true), kind)),
-      activeId: GENERAL_WORKSPACE,
+      ...changeSession(data, active.id, (session) => showPane(updateTab(session, kind, id, true), kind)),
+      activeId: active.id,
     }))
   }
 

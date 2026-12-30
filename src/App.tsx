@@ -2,13 +2,12 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import type { CardWorkspaceActions } from './cards/CardWorkspace'
 import { verifySavedCanvas, waitForCanvasSaves } from './cards/canvasPersistence'
-import type { LibraryDocument } from './library/Library'
 import BackupControls from './backup/BackupControls'
 import { ACTIVE_DATASET_KEY, readActiveDataset, WORKSPACE_LOCK, workspaceDataset } from './dataset'
 import WorkspaceIcon from './WorkspaceIcon'
 import Editor from './workspace/Editor'
 import WorkspaceMenu from './workspace/WorkspaceMenu'
-import { Home, Workspaces } from './workspace/WorkspacePages'
+import { Workspaces } from './workspace/WorkspacePages'
 import { useWorkspaceSessions } from './workspace/useWorkspaceSessions'
 import { useWorkspaceNavigation } from './workspace/useWorkspaceNavigation'
 import { clearTabs, readWorkspaces } from './workspace/workspaceStorage'
@@ -57,31 +56,24 @@ export default function App() {
     if (window.confirm('清空当前工作区打开的标签？Library 文档会保留。')) void update(active.id, clearTabs)
   }
 
-  async function deleteDocument(document: LibraryDocument & { title: string }) {
-    if (!window.confirm('永久删除「' + document.title + '」？这将从 Library 和所有工作区移除此文档。')) return
+  async function deleteDocuments(keys: string[]) {
     setOperationError('')
-    if (document.kind === 'card') {
-      try { await cards.current?.removeCard(document.id) } catch (cause) {
-        setOperationError(cause instanceof Error ? cause.message : '无法删除 Card。')
-      }
-      return
-    }
     setBusy(true)
     try {
       const live = cards.current?.captureCanvas()
       if (live === undefined) throw new Error('当前画布还未准备好，请稍后重试。')
       if (live) await verifySavedCanvas(live)
-      const { removeUnlinkedPdf } = await import('./library/removeUnlinkedPdf')
+      const { deleteResources } = await import('./library/batch')
       flushSync(() => setPaused(true))
       await waitForCanvasSaves()
       await navigator.locks.request(WORKSPACE_LOCK, { ifAvailable: true }, async (lock) => {
         if (!lock) throw new Error('请关闭 Cardinal Notes 的其他标签页后重试。')
         if (readActiveDataset() !== workspaceDataset) throw new Error('当前数据已切换，请刷新后重试。')
-        await removeUnlinkedPdf(document.id)
+        await deleteResources(keys)
       })
       await commit(() => readWorkspaces())
     } catch (cause) {
-      setOperationError(cause instanceof Error ? cause.message : '无法删除 PDF。')
+      setOperationError(cause instanceof Error ? cause.message : '无法删除资源。')
     } finally {
       setPaused(false)
       setBusy(false)
@@ -101,7 +93,7 @@ export default function App() {
       <header className="app-header" data-editor={page === 'editor' ? '' : undefined}>
         <nav className="app-header-start app-pages" aria-label="主导航">
           <button type="button" className="tool-button home-button" aria-label="Home" title="Home"
-            aria-current={page === 'home' ? 'page' : undefined} disabled={busy} onClick={() => goTo('home')}>
+            hidden={page !== 'editor'} disabled={busy} onClick={() => goTo('library')}>
             <WorkspaceIcon name="home" />
           </button>
           {page !== 'editor' && (
@@ -117,6 +109,12 @@ export default function App() {
           <WorkspaceMenu active={active} items={sessions.items} disabled={busy || importingPdf}
             onSelect={selectWorkspace} onClear={clearWorkspace} />
         )}
+        {page !== 'editor' && (
+          <button className="text-button workspace-menu-trigger" aria-label={'返回 ' + active.name} title={'返回 ' + active.name}
+            disabled={busy} onClick={() => goTo('editor')}>
+            <WorkspaceIcon name="split" /><span>{active.name}</span><WorkspaceIcon name="right" />
+          </button>
+        )}
         <BackupControls
           disabled={importingPdf}
           captureCanvas={() => cards.current?.captureCanvas()}
@@ -130,7 +128,6 @@ export default function App() {
           onClick={() => setOperationError('')}><WorkspaceIcon name="close" /></button>}
       </div>}
       <div className="app-workspace" inert={busy}>
-        {page === 'home' && <Home onLibrary={() => goTo('library')} onWorkspaces={() => goTo('workspaces')} />}
         {page === 'workspaces' && <Workspaces items={sessions.items} disabled={importingPdf}
           onSelect={selectWorkspace} onCreate={navigation.createWorkspace} onRename={navigation.renameWorkspace}
           onDelete={navigation.deleteWorkspace} />}
@@ -142,7 +139,7 @@ export default function App() {
               sessions={sessions}
               page={page}
               onOpenDocument={navigation.openLibraryDocument}
-              onDeleteDocument={(document) => void deleteDocument(document)}
+              onDelete={deleteDocuments}
             />
           </WorkspaceLease>
         )}

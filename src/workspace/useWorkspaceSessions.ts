@@ -15,7 +15,7 @@ export function useWorkspaceSessions() {
       return readLegacyWorkspace()
     }
   })
-  const [selectedId, setSelectedId] = useState(data.activeId)
+  const [selectedId, setSelectedId] = useState<string | null>(GENERAL_WORKSPACE)
   const [error, setError] = useState('')
   const active = data.items.find(({ id }) => id === selectedId) ?? data.items.find(({ id }) => id === (data.activeId ?? GENERAL_WORKSPACE))!
 
@@ -37,8 +37,11 @@ export function useWorkspaceSessions() {
 
   useEffect(() => {
     const pending = readCheckpoint()
-    void commit((current) => pending ? changeSession(current, pending.workspaceId, (session) =>
-      saveView(session, pending.pdfId, pending.view)) : current).then((saved) => {
+    void commit((current) => {
+      const initial = { ...current, activeId: GENERAL_WORKSPACE }
+      return pending ? changeSession(initial, pending.workspaceId, (session) =>
+        saveView(session, pending.pdfId, pending.view)) : initial
+    }).then((saved) => {
       if (saved && pending && readCheckpoint()?.view.at === pending.view.at) {
         try { sessionStorage.removeItem(READING_CHECKPOINT) } catch { /* optional checkpoint */ }
       }
@@ -57,5 +60,5 @@ export function useWorkspaceSessions() {
     return () => window.removeEventListener('storage', sync)
   }, [commit])
 
-  return { active, lastUsedId: data.activeId, items: data.items, commit, update, error }
+  return { active, items: data.items, commit, update, error }
 }

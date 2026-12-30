@@ -2,7 +2,7 @@ import { datasetKey } from '../dataset'
 import { listPdfs } from '../pdf/pdfStorage'
 
 export type Folder = { id: string; name: string; parentId: string | null }
-export type LibraryData = { folders: Folder[]; placements: { pdfId: string; folderId: string }[] }
+export type LibraryData = { folders: Folder[]; placements: { pdfId: string; folderId: string }[]; cardPlacements?: { cardId: string; folderId: string }[] }
 
 export const EMPTY_LIBRARY: LibraryData = { folders: [], placements: [] }
 export const LIBRARY_KEY = datasetKey('library')
@@ -12,7 +12,7 @@ export function libraryKey(dataset: string) {
   return datasetKey('library', dataset)
 }
 
-export function validateLibrary(value: unknown, pdfIds?: ReadonlySet<string>): LibraryData {
+export function validateLibrary(value: unknown, pdfIds?: ReadonlySet<string>, cardIds?: ReadonlySet<string>): LibraryData {
   const data = value as LibraryData | null
   const invalid = new Error('Library 包含无效的文件夹或 PDF 位置。')
   if (!data || !Array.isArray(data.folders) || !Array.isArray(data.placements)) throw invalid
@@ -40,6 +40,15 @@ export function validateLibrary(value: unknown, pdfIds?: ReadonlySet<string>): L
     if (!entry || typeof entry.pdfId !== 'string' || !UUID.test(entry.pdfId) || placed.has(entry.pdfId) ||
         !folders.has(entry.folderId) || (pdfIds && !pdfIds.has(entry.pdfId))) throw invalid
     placed.add(entry.pdfId)
+  }
+  if (data.cardPlacements !== undefined) {
+    if (!Array.isArray(data.cardPlacements)) throw invalid
+    const seen = new Set<string>()
+    for (const entry of data.cardPlacements) {
+      if (!entry || typeof entry.cardId !== 'string' || !UUID.test(entry.cardId) || seen.has(entry.cardId) ||
+          !folders.has(entry.folderId) || (cardIds && !cardIds.has(entry.cardId))) throw new Error('Card 位置无效。')
+      seen.add(entry.cardId)
+    }
   }
   return data
 }
@@ -74,8 +83,12 @@ function requireFolder(data: LibraryData, id: string) {
 export function nameFolder(data: LibraryData, name: string, parentId: string | null, id?: string): LibraryData {
   const title = name.trim()
   if (!title) throw new Error('请输入文件夹名称。')
+  const parent = id ? requireFolder(data, id).parentId : parentId
+  if (data.folders.some(folder => folder.id !== id && folder.parentId === parent &&
+    folder.name.trim().normalize().toLowerCase() === title.normalize().toLowerCase())) {
+    throw new Error('该目录已有同名文件夹。')
+  }
   if (id) {
-    requireFolder(data, id)
     return { ...data, folders: data.folders.map((folder) => folder.id === id ? { ...folder, name: title } : folder) }
   }
   if (parentId !== null) requireFolder(data, parentId)
@@ -98,11 +111,20 @@ export function movePdf(data: LibraryData, pdfId: string, folderId: string | nul
   return { ...data, placements }
 }
 
+export function moveCard(data: LibraryData, cardId: string, folderId: string | null): LibraryData {
+  if (folderId !== null) requireFolder(data, folderId)
+  const cardPlacements = (data.cardPlacements ?? []).filter((item) => item.cardId !== cardId)
+  if (folderId !== null) cardPlacements.push({ cardId, folderId })
+  return { ...data, cardPlacements }
+}
+
 export function removeFolder(data: LibraryData, id: string): LibraryData {
   const { parentId } = requireFolder(data, id)
   return {
     folders: data.folders.filter((folder) => folder.id !== id).map((folder) =>
       folder.parentId === id ? { ...folder, parentId } : folder),
+    cardPlacements: data.cardPlacements?.flatMap((item) => item.folderId !== id ? [item] :
+      parentId === null ? [] : [{ ...item, folderId: parentId }]),
     placements: data.placements.flatMap((item) => item.folderId !== id ? [item] :
       parentId === null ? [] : [{ ...item, folderId: parentId }]),
   }

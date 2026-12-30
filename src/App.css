@@ -258,7 +258,7 @@ body {
   --divider-width: 12px;
   --available-width: calc(100% - var(--divider-width));
   --pane-min: min(calc(var(--available-width) * .44), max(244px, calc(var(--available-width) * .15)));
-  --pdf-column: clamp(
+  --left-column: clamp(
     var(--pane-min),
     calc(var(--available-width) * var(--drag-ratio, var(--split-ratio))),
     calc(var(--available-width) - var(--pane-min))
@@ -266,7 +266,7 @@ body {
   position: absolute;
   inset: 0;
   display: grid;
-  grid-template-columns: var(--pdf-column) var(--divider-width) minmax(0, 1fr);
+  grid-template-columns: var(--left-column) var(--divider-width) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
   isolation: isolate;
@@ -281,17 +281,17 @@ body {
   container-type: inline-size;
 }
 
-.pdf-pane { grid-column: 1; }
-.card-pane { grid-column: 3; }
+.pane-left { grid-column: 1; }
+.pane-right { grid-column: 3; }
 
-.split-workspace[data-mode='card'] .card-pane,
-.split-workspace[data-mode='pdf'] .pdf-pane {
+.split-workspace[data-visible='right'] .pane-right,
+.split-workspace[data-visible='left'] .pane-left {
   grid-column: 1 / -1;
 }
 
 /* Keep a real viewport for the hidden viewer and editor and remove their controls from navigation. */
-.split-workspace[data-mode='card'] .pdf-pane,
-.split-workspace[data-mode='pdf'] .card-pane {
+.split-workspace[data-visible='right'] .pane-left,
+.split-workspace[data-visible='left'] .pane-right {
   position: absolute;
   grid-area: auto;
   inset-block: 0;
@@ -300,14 +300,14 @@ body {
   pointer-events: none;
 }
 
-.split-workspace[data-mode='card'] .pdf-pane {
+.split-workspace[data-visible='right'] .pane-left {
   left: 0;
-  width: var(--pdf-column);
+  width: var(--left-column);
 }
 
-.split-workspace[data-mode='pdf'] .card-pane {
+.split-workspace[data-visible='left'] .pane-right {
   right: 0;
-  width: calc(var(--available-width) - var(--pdf-column));
+  width: calc(var(--available-width) - var(--left-column));
 }
 
 .workspace-divider {
@@ -336,8 +336,8 @@ body {
   background: var(--selected);
 }
 
-[data-snap='pdf'] .workspace-divider::after,
-[data-snap='card'] .workspace-divider::after {
+[data-snap='left'] .workspace-divider::after,
+[data-snap='right'] .workspace-divider::after {
   background: var(--focus);
 }
 
@@ -363,12 +363,12 @@ body {
   background: var(--selected);
 }
 
-[data-mode='card'] .workspace-edge {
+[data-visible='right'] .workspace-edge {
   left: 0;
   border-left: 0;
   border-radius: 0 9px 9px 0;
 }
-[data-mode='pdf'] .workspace-edge {
+[data-visible='left'] .workspace-edge {
   right: 0;
   border-right: 0;
   border-radius: 9px 0 0 9px;
@@ -487,4 +487,13 @@ body {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
+}
+
+.app-pages .home-button[hidden] { display: none; }
+.app-header:not([data-editor]) { grid-template-columns: minmax(0, 1fr) auto auto; }
+.app-header:not([data-editor]) .workspace-menu-trigger { max-width: min(32vw, 260px); }
+@media (max-width: 460px) {
+  .app-header:not([data-editor]) .workspace-menu-trigger span,
+  .app-header:not([data-editor]) .workspace-menu-trigger svg:last-child { display: none; }
+  .app-pages .text-button { padding-inline: 5px; }
 }

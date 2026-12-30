@@ -41,13 +41,41 @@ export default function WorkspaceLayout({
   card: ReactNode
   overlay: ReactNode
 }) {
+  return <SplitPane dataMode={layout.mode} left={pdf} right={card} overlay={overlay} ids={['pdf-pane', 'card-pane']} labels={['PDF', 'Card']}
+    mode={layout.mode === 'pdf' ? 'left' : layout.mode === 'card' ? 'right' : 'split'} width={layout.pdfWidth}
+    onChange={(mode, pdfWidth) => onChange({ mode: mode === 'left' ? 'pdf' : mode === 'right' ? 'card' : 'split', pdfWidth })} />
+}
+
+export type SplitMode = 'left' | 'right' | 'split'
+
+export function SplitPane({ left, right, overlay, ids, labels, mode, width, onChange, dataMode = mode }: {
+  left: ReactNode
+  right: ReactNode
+  overlay?: ReactNode
+  ids: [string, string]
+  labels: [string, string]
+  dataMode?: string
+  mode: SplitMode
+  width: number
+  onChange: (mode: SplitMode, width: number) => void
+}) {
+  const restore = '展开 ' + labels[mode === 'right' ? 0 : 1] + '，恢复双栏'
   const surface = useRef<HTMLDivElement>(null)
   const separator = useRef<HTMLDivElement>(null)
   const edge = useRef<HTMLButtonElement>(null)
   const drag = useRef<Drag | null>(null)
   const frame = useRef(0)
   const returnFocus = useRef(false)
-  const { mode, pdfWidth } = layout
+
+  useEffect(() => {
+    // Prevent touch momentum from consuming the first tap after a divider drag.
+    const divider = separator.current!
+    function preventScroll(event: TouchEvent) {
+      if (event.cancelable && drag.current) event.preventDefault()
+    }
+    divider.addEventListener('touchmove', preventScroll, { passive: false })
+    return () => divider.removeEventListener('touchmove', preventScroll)
+  }, [])
 
   function clearPreview() {
     cancelAnimationFrame(frame.current)
@@ -70,14 +98,14 @@ export default function WorkspaceLayout({
     return clearPreview
   }, [mode])
 
-  function changeMode(next: WorkspaceMode) {
+  function changeMode(next: SplitMode) {
     returnFocus.current = true
-    onChange({ mode: next, pdfWidth })
+    onChange(next, width)
   }
 
   function reset() {
     clearPreview()
-    onChange({ mode: 'split', pdfWidth: 50 })
+    onChange('split', 50)
   }
 
   function startResize(event: PointerEvent<HTMLDivElement>) {
@@ -89,7 +117,7 @@ export default function WorkspaceLayout({
       pointerId: event.pointerId,
       start: event.clientX,
       offset: event.clientX - divider.getBoundingClientRect().left,
-      raw: pdfWidth,
+      raw: width,
       moved: false,
     }
     event.preventDefault()
@@ -112,7 +140,7 @@ export default function WorkspaceLayout({
       frame.current = 0
       const element = surface.current!
       element.dataset.resizing = ''
-      element.dataset.snap = current.raw <= SNAP ? 'pdf' : current.raw >= 100 - SNAP ? 'card' : ''
+      element.dataset.snap = current.raw <= SNAP ? 'left' : current.raw >= 100 - SNAP ? 'right' : ''
       element.style.setProperty('--drag-ratio', String(current.raw / 100))
     })
   }
@@ -124,29 +152,29 @@ export default function WorkspaceLayout({
     const available = surface.current!.clientWidth - event.currentTarget.offsetWidth
     clearPreview()
     if (!current.moved || available <= 0) return
-    if (current.raw <= SNAP) changeMode('card')
-    else if (current.raw >= 100 - SNAP) changeMode('pdf')
-    else onChange({ mode: 'split', pdfWidth: splitRatio(current.raw, available) })
+    if (current.raw <= SNAP) changeMode('right')
+    else if (current.raw >= 100 - SNAP) changeMode('left')
+    else onChange('split', splitRatio(current.raw, available))
   }
 
-  const style = { '--split-ratio': pdfWidth / 100 } as CSSProperties
+  const style = { '--split-ratio': width / 100 } as CSSProperties
 
   return (
-    <div className="split-workspace" data-mode={mode} ref={surface} style={style}>
-      <div className="workspace-pane pdf-pane" id="pdf-pane" inert={mode === 'card'}>{pdf}</div>
-      <div className="workspace-pane card-pane" id="card-pane" inert={mode === 'pdf'}>{card}</div>
+    <div className="split-workspace" data-mode={dataMode} data-visible={mode} ref={surface} style={style}>
+      <div className={'workspace-pane pane-left ' + ids[0]} id={ids[0]} inert={mode === 'right'}>{left}</div>
+      <div className={'workspace-pane pane-right ' + ids[1]} id={ids[1]} inert={mode === 'left'}>{right}</div>
       <div
         className="workspace-divider"
         ref={separator}
         hidden={mode !== 'split'}
         role="separator"
         tabIndex={0}
-        aria-label="调整 PDF 和 Card 栏宽"
+        aria-label={'调整 ' + labels.join(' 和 ') + ' 栏宽'}
         aria-orientation="vertical"
-        aria-controls="pdf-pane card-pane"
+        aria-controls={ids.join(' ')}
         aria-valuemin={SNAP}
         aria-valuemax={100 - SNAP}
-        aria-valuenow={Math.round(pdfWidth)}
+        aria-valuenow={Math.round(width)}
         title="拖动调整宽度，双击恢复等宽"
         onPointerDown={startResize}
         onPointerMove={resize}
@@ -161,13 +189,13 @@ export default function WorkspaceLayout({
           event.preventDefault()
           event.stopPropagation()
           if (key === 'Escape') clearPreview()
-          else if (key === 'Home') changeMode('card')
-          else if (key === 'End') changeMode('pdf')
+          else if (key === 'Home') changeMode('right')
+          else if (key === 'End') changeMode('left')
           else if (key === 'Enter') reset()
           else {
             const available = surface.current!.clientWidth - event.currentTarget.offsetWidth
             const delta = key === 'ArrowLeft' ? -5 : 5
-            onChange({ mode: 'split', pdfWidth: splitRatio(pdfWidth + delta, available) })
+            onChange('split', splitRatio(width + delta, available))
           }
         }}
       />
@@ -189,10 +217,10 @@ export default function WorkspaceLayout({
             if ('pointerType' in event.nativeEvent && event.nativeEvent.pointerType === 'touch') return
             changeMode('split')
           }}
-          aria-label={mode === 'card' ? '展开 PDF，恢复双栏' : '展开 Card，恢复双栏'}
-          title={mode === 'card' ? '展开 PDF，恢复双栏' : '展开 Card，恢复双栏'}
+          aria-label={restore}
+          title={restore}
         >
-          <WorkspaceIcon name={mode === 'card' ? 'right' : 'left'} />
+          <WorkspaceIcon name={mode === 'right' ? 'right' : 'left'} />
         </button>
       )}
     </div>

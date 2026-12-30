@@ -1,83 +1,36 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { SplitPane, type SplitMode } from '../WorkspaceLayout'
+import Thumbnail from './Thumbnail'
+import { datasetKey } from '../dataset'
 import WorkspaceIcon from '../WorkspaceIcon'
 import type { Card } from '../cards/cardStorage'
 import type { PdfRegionReference } from '../pdf/pdfRegion'
 import type { PdfFile } from '../pdf/pdfStorage'
 import {
-  EMPTY_LIBRARY, LIBRARY_KEY, folderContains, moveFolder, movePdf, nameFolder, readLibrary,
-  removeFolder, updateLibrary, type Folder, type LibraryData,
+  EMPTY_LIBRARY, LIBRARY_KEY, folderContains, moveCard, nameFolder, readLibrary,
+  updateLibrary, type Folder, type LibraryData,
 } from './libraryStorage'
+import { catalog, key, type Entry } from './resources'
+import { ResourceMenu, useResourceMenu } from './ResourceMenu'
+import { useSelection } from './useSelection'
 import './library.css'
 
 export type LibraryDocument = { kind: 'pdf' | 'card'; id: string }
-type DocumentLabel = LibraryDocument & { title: string }
-type FolderOption = Folder & { path: string }
-type FolderForm = { id?: string; parentId: string | null; name: string }
+type NameForm = { item?: Entry; parentId: string | null; name: string }
 
-function DocumentRow({
-  document, linked, unknown, onOpen, onDelete, actions, path,
-}: {
-  document: DocumentLabel
-  linked: DocumentLabel[]
-  unknown: boolean
-  onOpen: (document: LibraryDocument) => void
-  onDelete: (document: DocumentLabel) => void
-  actions?: React.ReactNode
-  path?: string
-}) {
-  const pdf = document.kind === 'pdf'
-  const relation = pdf ? '关联 Cards' : '关联 PDF'
-  const count = unknown ? linked.length ? '至少 ' + linked.length : '待确认' : String(linked.length)
-  return (
-    <li className="library-document">
-      <div className="library-row">
-        <button type="button" className="library-title" title={document.title} onClick={() => onOpen(document)}>
-          <WorkspaceIcon name={document.kind} />
-          <span>{document.title}</span>
-        </button>
-        {path && <span className="library-path" title={path}>{path}</span>}
-        {actions}
-        <button type="button" className="tool-button" aria-label={'永久删除 ' + document.title} title="永久删除文档"
-          onClick={() => onDelete(document)}><WorkspaceIcon name="trash" /></button>
-      </div>
-      <details className="library-relations">
-        <summary>{relation}<span className="library-count">{count}</span></summary>
-        {linked.length ? (
-          <ul className="library-linked">
-            {linked.map((item) => (
-              <li key={item.id}>
-                <button type="button" className="library-title" title={item.title} onClick={() => onOpen(item)}>
-                  <WorkspaceIcon name={item.kind} /><span>{item.title}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : <p>{unknown ? '关联尚未确认。' : pdf ? '暂无关联 Card。' : '暂无关联 PDF。'}</p>}
-      </details>
-    </li>
-  )
-}
-
-function FolderSelect({
-  label, value, options, disabled, onChange,
-}: {
-  label: string
-  value: string | null
-  options: FolderOption[]
-  disabled: boolean
-  onChange: (id: string | null) => void
-}) {
-  return (
-    <select className="library-select" aria-label={label} title={label} value={value ?? ''} disabled={disabled}
-      onChange={(event) => onChange(event.currentTarget.value || null)}>
-      <option value="">根目录</option>
-      {options.map(({ id, path }) => <option key={id} value={id}>{path}</option>)}
-    </select>
-  )
+type Preferences = { mode: SplitMode; width: number; grid: boolean; folder: string | null }
+const preferenceKey = datasetKey('library-view')
+function preferences(): Preferences {
+  try {
+    const saved = JSON.parse(localStorage.getItem(preferenceKey) ?? 'null')
+    if (saved && ['split','left','right'].includes(saved.mode) && Number.isFinite(saved.width) &&
+      saved.width >= 15 && saved.width <= 85 && typeof saved.grid === 'boolean') return saved
+  } catch { /* Optional display preference. */ }
+  return { mode: 'split', width: 25, grid: true, folder: null }
 }
 
 export default function Library({
-  files, cards, references, hasUnknownReferences, loading, importDisabled, importStatus, pdfErrors, onImport, onOpenDocument, onDeleteDocument,
+  onCreateCard, files, cards, references, hasUnknownReferences, loading, importDisabled, importStatus, pdfErrors, onImport, onOpenDocument, onDelete, onCopy, onRename,
 }: {
   files: PdfFile[]
   cards: Card[]
@@ -87,20 +40,34 @@ export default function Library({
   importDisabled: boolean
   importStatus: string
   pdfErrors: string
-  onImport: () => void
+  onCreateCard: () => Promise<Card>
+  onImport: (folder: string | null) => void
   onOpenDocument: (document: LibraryDocument) => void
-  onDeleteDocument: (document: DocumentLabel) => void
+  onDelete: (keys: string[]) => void
+  onRename: (item: Entry, name: string) => Promise<LibraryData>
+  onCopy: (keys: string[], target: string | null) => Promise<LibraryData>
 }) {
-  const [view, setView] = useState<'pdf' | 'card'>('pdf')
-  const [search, setSearch] = useState({ pdf: '', card: '' })
-  const [filter, setFilter] = useState('*')
+  const [view, setView] = useState(preferences)
+  const [search, setSearch] = useState('')
+  const [picker, setPicker] = useState<{ keys: string[]; target: string | null } | null>(null)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const content = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    try { localStorage.setItem(preferenceKey, JSON.stringify(view)) } catch { /* Optional. */ }
+  }, [view])
+  useEffect(() => {
+    if (picker) dialog.current?.showModal()
+    else dialog.current?.close()
+  }, [picker])
   const [data, setData] = useState<LibraryData>(EMPTY_LIBRARY)
   const [collapsed, setCollapsed] = useState(new Set<string>())
-  const [form, setForm] = useState<FolderForm | null>(null)
+  const [form, setForm] = useState<NameForm | null>(null)
   const [error, setError] = useState('')
   const [writing, setWriting] = useState(false)
   const [storageReady, setStorageReady] = useState(false)
-  const disabled = writing || !storageReady
+  const disabled = writing || !storageReady || loading || importDisabled
+  const context = useResourceMenu(disabled)
+  const selected = context.menu?.item
   const unknown = hasUnknownReferences || loading
 
   useEffect(() => {
@@ -120,7 +87,7 @@ export default function Library({
     refresh()
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
-  }, [])
+  }, [files, cards])
 
   async function change(update: (data: LibraryData) => LibraryData) {
     setWriting(true)
@@ -136,209 +103,335 @@ export default function Library({
     }
   }
 
-  const folderById = new Map(data.folders.map((folder) => [folder.id, folder]))
-  const foldersByParent = new Map<string | null, Folder[]>()
-  for (const folder of [...data.folders].sort((a, b) => a.name.localeCompare(b.name))) {
-    const group = foldersByParent.get(folder.parentId) ?? []
-    group.push(folder)
-    foldersByParent.set(folder.parentId, group)
-  }
-  const options: FolderOption[] = []
-  function collectFolderOptions(parentId: string | null, prefix: string) {
-    for (const folder of foldersByParent.get(parentId) ?? []) {
-      const path = prefix ? prefix + ' / ' + folder.name : folder.name
-      options.push({ ...folder, path })
-      collectFolderOptions(folder.id, path)
-    }
-  }
-  collectFolderOptions(null, '')
-  const paths = new Map(options.map(({ id, path }) => [id, path]))
-  const positions = new Map(data.placements.map(({ pdfId, folderId }) => [pdfId, folderId]))
-  const filesByFolder = new Map<string | null, PdfFile[]>()
-  for (const file of files) {
-    const parent = positions.get(file.id) ?? null
-    const group = filesByFolder.get(parent) ?? []
-    group.push(file)
-    filesByFolder.set(parent, group)
+  const index = catalog(data, cards, files)
+  const { folders: folderById, group, all: entries } = index
+  const cardsById = new Map(cards.map(card => [card.id, card]))
+  const current = view.folder && folderById.has(view.folder) ? view.folder : null
+  useEffect(() => {
+    if (!current || view.mode === 'right') return
+    document.querySelector('#tree-pane [aria-current]')?.scrollIntoView({ block: 'nearest' })
+  }, [current, view.mode])
+  const trail: Folder[] = []
+  for (let id = current; id; id = folderById.get(id)!.parentId) trail.unshift(folderById.get(id)!)
+  const query = search.trim().toLocaleLowerCase()
+  const results = query ? entries.filter(item => item.title.toLocaleLowerCase().includes(query)) : group(current)
+  const related = new Set<string>()
+  if (selected) for (const { cardId, region: { pdfId } } of references) {
+    if (selected.kind === 'card' && selected.id === cardId) related.add('pdf:' + pdfId)
+    if (selected.kind === 'pdf' && selected.id === pdfId) related.add('card:' + cardId)
   }
 
-  const pdfsById = new Map(files.map((file) => [file.id, file]))
-  const cardsById = new Map(cards.map((card) => [card.id, card]))
-  const linkedPdfs = new Map<string, Set<string>>()
-  const linkedCards = new Map<string, Set<string>>()
-  for (const { cardId, region: { pdfId } } of references) {
-    if (!pdfsById.has(pdfId) || !cardsById.has(cardId)) continue
-    const pdfIds = linkedPdfs.get(cardId) ?? new Set<string>()
-    pdfIds.add(pdfId)
-    linkedPdfs.set(cardId, pdfIds)
-    const cardIds = linkedCards.get(pdfId) ?? new Set<string>()
-    cardIds.add(cardId)
-    linkedCards.set(pdfId, cardIds)
-  }
-
-  const query = search[view].trim().toLocaleLowerCase()
-  const matches = (name: string) => name.toLocaleLowerCase().includes(query)
-  const folderFilter = filter === '*' || filter === '' || folderById.has(filter) ? filter : '*'
-  const cardResults = cards.filter(({ id, title }) =>
-    matches(title) && (folderFilter === '*' || [...(linkedPdfs.get(id) ?? [])].some((pdfId) => {
-      const parent = positions.get(pdfId) ?? null
-      return folderFilter === '' ? parent === null : folderContains(folderById, folderFilter, parent)
-    })),
-  )
-
-  function pdfRow(file: PdfFile, showPath = false) {
-    const folderId = positions.get(file.id) ?? null
-    return (
-      <DocumentRow
-        key={file.id}
-        document={{ kind: 'pdf', id: file.id, title: file.name }}
-        linked={[...(linkedCards.get(file.id) ?? [])].map((id) => ({ kind: 'card', id, title: cardsById.get(id)!.title }))}
-        onOpen={onOpenDocument}
-        onDelete={onDeleteDocument}
-        unknown={unknown}
-        path={showPath ? paths.get(folderId ?? '') ?? '根目录' : undefined}
-        actions={<FolderSelect label={'移动 PDF ' + file.name} value={folderId} options={options}
-          disabled={disabled || !options.length} onChange={(parent) => void change((latest) => movePdf(latest, file.id, parent))} />}
-      />
-    )
-  }
-
-  function toggleFolder(id: string) {
-    setCollapsed((current) => {
-      const next = new Set(current)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
+  function browse(folder: string | null) {
+    setError('')
+    setView({ ...view, folder })
+    setSearch('')
+    setCollapsed(previous => {
+      const next = new Set(previous)
+      for (let id = folder; id; id = folderById.get(id)?.parentId ?? null) next.delete(id)
       return next
+    })
+    content.current?.scrollTo(0, 0)
+  }
+
+  function open(item: Entry) {
+    if (item.kind === 'folder') browse(item.id)
+    else onOpenDocument(item)
+  }
+
+  function visibleTree(parent: string | null): Entry[] {
+    return group(parent).flatMap(item => item.kind === 'folder' && !collapsed.has(item.id)
+      ? [item, ...visibleTree(item.id)] : [item])
+  }
+  const targets = picker ? group(picker.target).filter(item => item.kind === 'folder') : []
+  const flatTree = view.mode === 'left' && Boolean(query)
+  const treeItems = flatTree ? results : visibleTree(null)
+
+  function choose(keys: string[]) {
+    setError('')
+    setPicker({ keys, target: selected ? selected.parent : current })
+  }
+
+  async function transfer(keys: string[], target: string | null, copy: boolean) {
+    if (disabled || !keys.length) return false
+    setWriting(true)
+    setError('')
+    try {
+      const next = copy ? await onCopy(keys, target)
+        : await updateLibrary(latest => catalog(latest, cards, files).move(keys, target))
+      setData(next)
+      setSearch('')
+      return true
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '资源操作失败。')
+      return false
+    } finally { setWriting(false) }
+  }
+
+  function remove(keys: string[]) {
+    if (!keys.length || disabled) return
+    if (keys.some(id => !index.byKey.has(id))) {
+      setError('部分资源已不存在，请重新选择。')
+      return
+    }
+    const items = index.descendants(index.roots(keys))
+    const label = items.length === 1 ? '「' + items[0].title + '」' : '所选资源及子项（共 ' + items.length + ' 项）'
+    if (!window.confirm('永久删除' + label + '？将从 Library 和所有工作区移除，无法撤销。')) return
+    onDelete(items.map(key))
+  }
+
+  const selection = useSelection({
+    tree: view.mode === 'right' ? results : treeItems,
+    folder: view.mode === 'left' ? treeItems : results,
+  }, disabled, current, transfer, choose, remove)
+  const { multi, picked, clipboard, destination } = selection
+  const batch = multi || picked.size > 0
+  useEffect(() => {
+    if (view.mode !== 'split') selection.focus(view.mode === 'left' ? 'tree' : 'folder')
+  }, [view.mode])
+
+  async function addCard() {
+    setWriting(true)
+    try {
+      const card = await onCreateCard()
+      if (current && !await change(data => moveCard(data, card.id, current))) {
+        setError('Card 已创建在根目录，无法移入目标文件夹。')
+      }
+      setSearch('')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '无法创建 Card。')
+    } finally { setWriting(false) }
+  }
+
+  function icon(item: Entry) {
+    return item.kind === 'pdf'
+      ? <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+          <path d="M4 2h8l4 4v12H4z M12 2v5h4 M7 11h6 M7 14h4" />
+        </svg>
+      : <WorkspaceIcon name={item.kind} />
+  }
+
+  const scope = selected ? picked.has(key(selected)) ? [...picked] : [key(selected)] : []
+  const single = scope.length === 1 ? selected : null
+  const pasteTarget = selected ? selected.kind === 'folder' ? selected.id : selected.parent : context.menu?.directory ?? null
+  const canPaste = clipboard && scope.length <= 1 && clipboard.keys.every(id => {
+    const item = index.byKey.get(id)
+    return item && (item.kind !== 'folder' || !folderContains(folderById, item.id, pasteTarget))
+  })
+  function action(label: string, run: () => void, icon: React.ComponentProps<typeof WorkspaceIcon>['name']) {
+    return <button role="menuitem" className={icon === 'trash' ? 'danger' : undefined}
+      onClick={() => { context.close(); run() }}><WorkspaceIcon name={icon} />{label}</button>
+  }
+
+  function more(item: Entry) {
+    return <button className="tool-button resource-more" aria-haspopup="menu" aria-label={'管理 ' + item.title} title="管理" disabled={disabled}
+      onClick={event => context.show(item, event.currentTarget)}><WorkspaceIcon name="more" /></button>
+  }
+
+  function tree(items: Entry[], flat = false): React.ReactNode {
+    return items.map(item => {
+      const folder = !flat && item.kind === 'folder'
+      const expanded = !collapsed.has(item.id)
+      return <li key={key(item)}>
+        <div className="resource-row" {...context.handlers(item)} data-kind={item.kind} {...(item.kind === 'folder' ? destination(item.id) : {})} aria-current={item.kind === 'folder' && current === item.id ? 'location' : undefined}>
+          {folder ? <button className="tool-button" aria-label={(expanded ? '折叠 ' : '展开 ') + item.title}
+            aria-expanded={expanded} onClick={() => {
+              const next = new Set(collapsed)
+              if (expanded) next.add(item.id)
+              else next.delete(item.id)
+              setCollapsed(next)
+            }}><WorkspaceIcon name={expanded ? 'down' : 'right'} /></button> : <i />}
+          <button className="resource-open" aria-label={item.title} title={item.title} {...selection.source(item, 'tree', open)}>
+            {icon(item)}<span>{item.title}</span>
+          </button>
+          {more(item)}
+        </div>
+        {folder && expanded && group(item.id).length > 0 && <ul>{tree(group(item.id))}</ul>}
+      </li>
     })
   }
 
-  function renderFolder(folder: Folder) {
-    const expanded = !collapsed.has(folder.id)
-    const children = foldersByParent.get(folder.id) ?? []
-    const documents = filesByFolder.get(folder.id) ?? []
-    return (
-      <li key={folder.id} className="library-folder">
-        <div className="library-row library-folder-row">
-          <button type="button" className="library-title" aria-expanded={expanded} title={paths.get(folder.id)}
-            onClick={() => toggleFolder(folder.id)}>
-            <WorkspaceIcon name={expanded ? 'down' : 'right'} /><WorkspaceIcon name="folder" /><span>{folder.name}</span>
-          </button>
-          <div className="library-folder-tools">
-            <button type="button" className="tool-button" title="新建子文件夹" aria-label={'新建子文件夹 ' + folder.name}
-              disabled={disabled} onClick={() => setForm({ parentId: folder.id, name: '' })}><WorkspaceIcon name="plus" /></button>
-            <button type="button" className="tool-button" title="重命名文件夹" aria-label={'重命名 ' + folder.name}
-              disabled={disabled} onClick={() => setForm({ id: folder.id, parentId: folder.parentId, name: folder.name })}>
-              <WorkspaceIcon name="rename" />
-            </button>
-            <button type="button" className="tool-button" title="删除文件夹" aria-label={'删除文件夹 ' + folder.name}
-              disabled={disabled} onClick={() => {
-                if (window.confirm('删除「' + folder.name + '」？其中的 PDF 和子文件夹将移到上一级。')) {
-                  void change((latest) => removeFolder(latest, folder.id))
-                }
-              }}><WorkspaceIcon name="trash" /></button>
-            <FolderSelect label={'移动文件夹 ' + folder.name} value={folder.parentId}
-              options={options.filter(({ id }) => !folderContains(folderById, folder.id, id))} disabled={disabled}
-              onChange={(parent) => void change((latest) => moveFolder(latest, folder.id, parent))} />
-          </div>
-        </div>
-        {expanded && (children.length || documents.length
-          ? <ul className="library-tree">{children.map(renderFolder)}{documents.map((file) => pdfRow(file))}</ul>
-          : <p className="library-empty-folder">空文件夹</p>)}
-      </li>
-    )
-  }
+  const treePane = <section aria-label="Tree Pane" className="resource-tree"
+    onFocus={() => selection.focus('tree')} onPointerDown={() => selection.focus('tree')}>
+    <button className="resource-open" {...destination(null)} {...context.handlers(null)} aria-current={!current ? 'location' : undefined} onClick={() => browse(null)}>
+      <WorkspaceIcon name="library" />Library
+    </button>
+    <ul>{flatTree ? tree(results, true) : tree(group(null))}</ul>
+  </section>
 
-  async function saveFolder(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!form) return
-    if (await change((latest) => nameFolder(latest, form.name, form.parentId, form.id))) {
-      if (form.parentId && !form.id) setCollapsed((current) => {
-        const next = new Set(current)
-        next.delete(form.parentId!)
-        return next
-      })
-      setForm(null)
-    }
-  }
-
-  const pdfResults = query ? files.filter((file) => matches(file.name)) : filesByFolder.get(null) ?? []
-
-  return (
-    <main className="library-page" aria-labelledby="library-heading">
-      <div className="library-content">
-        <header className="library-heading">
-          <h1 id="library-heading">Library</h1>
-          <div className="layout-switch" role="group" aria-label="Library 浏览模式">
-            <button type="button" className="layout-option" aria-pressed={view === 'pdf'}
-              onClick={() => setView('pdf')}><WorkspaceIcon name="pdf" />PDF</button>
-            <button type="button" className="layout-option" aria-pressed={view === 'card'}
-              onClick={() => setView('card')}><WorkspaceIcon name="card" />All Cards</button>
-          </div>
-        </header>
-        <div className="library-toolbar">
-          <label className="library-search">
-            <WorkspaceIcon name="search" />
-            <input type="search" aria-label={view === 'pdf' ? '搜索 Library PDF' : '搜索 Card'}
-              placeholder={view === 'pdf' ? '搜索 PDF' : '搜索 Card'} value={search[view]}
-              onChange={(event) => {
-                const value = event.currentTarget.value
-                setSearch((current) => ({ ...current, [view]: value }))
-              }} />
-          </label>
-          {view === 'pdf' ? (
-            <div className="library-toolbar-actions">
-              <button type="button" className="text-button" disabled={disabled}
-                onClick={() => setForm({ parentId: null, name: '' })}><WorkspaceIcon name="folder" />新建文件夹</button>
-              <button type="button" className="text-button primary-tool" disabled={importDisabled}
-                onClick={onImport}><WorkspaceIcon name="import" />导入 PDF</button>
-            </div>
-          ) : (
-            <select className="library-select library-filter" aria-label="按 PDF 文件夹筛选 Card"
-              value={folderFilter} onChange={(event) => setFilter(event.currentTarget.value)}>
-              <option value="*">所有文件夹</option>
-              <option value="">根目录</option>
-              {options.map(({ id, path }) => <option key={id} value={id}>{path}</option>)}
-            </select>
-          )}
-        </div>
-        {error && <p className="library-warning" role="alert">{error}</p>}
-        {view === 'pdf' && pdfErrors && <p className="library-warning" role="alert">{pdfErrors}</p>}
-        {view === 'pdf' && importStatus && <p className="library-warning" role="status">{importStatus}</p>}
-        {unknown && <p className="library-warning" role="status">部分 PDF 引用尚未确认，关联结果可能不完整。</p>}
-        {view === 'pdf' && form && (
-          <form className="library-form" onSubmit={(event) => void saveFolder(event)}>
-            <label>
-              {form.id ? '重命名文件夹' : '新建文件夹'}
-              <input key={form.id ?? form.parentId ?? 'root'} autoFocus required aria-label="文件夹名称"
-                value={form.name} onChange={(event) => setForm({ ...form, name: event.currentTarget.value })} />
-            </label>
-            <button type="submit" className="text-button primary-tool" disabled={disabled}>保存</button>
-            <button type="button" className="text-button" onClick={() => setForm(null)}>取消</button>
-          </form>
-        )}
-        {view === 'pdf' ? (
-          <section aria-label="PDF 文件树">
-            <ul className="library-tree">
-              {!query && (foldersByParent.get(null) ?? []).map(renderFolder)}
-              {pdfResults.map((file) => pdfRow(file, Boolean(query)))}
-            </ul>
-            {!pdfResults.length && (query || !data.folders.length) && (
-              <p className="library-empty">{loading ? '正在加载 PDF…' : query ? '没有匹配的 PDF。' : '导入 PDF 后，可在这里整理文件。'}</p>
-            )}
-          </section>
-        ) : (
-          <section aria-label="All Cards">
-            <ul className="library-tree">
-              {cardResults.map(({ id, title }) => (
-                <DocumentRow key={id} document={{ kind: 'card', id, title }} onOpen={onOpenDocument} onDelete={onDeleteDocument} unknown={unknown}
-                  linked={[...(linkedPdfs.get(id) ?? [])].map((pdfId) => ({ kind: 'pdf', id: pdfId, title: pdfsById.get(pdfId)!.name }))} />
-              ))}
-            </ul>
-            {!cardResults.length && <p className="library-empty">{unknown && folderFilter !== '*'
-              ? '正在确认此文件夹中的关联。' : '没有匹配的 Card。'}</p>}
-          </section>
-        )}
+  const folderPane = <section aria-label="Folder Pane" className="resource-folder"
+    onFocus={() => selection.focus('folder')} onPointerDown={() => selection.focus('folder')}>
+    <header>
+      <nav aria-label="文件夹路径">
+        <button className="text-button" {...destination(null)} {...context.handlers(null)} onClick={() => browse(null)}>Library</button>
+        {trail.map(folder => <button key={folder.id} {...destination(folder.id)} className="text-button" onClick={() => browse(folder.id)}>
+          <WorkspaceIcon name="right" />{folder.name}
+        </button>)}
+      </nav>
+      <div className="layout-switch">
+        {[true, false].map(grid => <button key={String(grid)} className="layout-option" aria-pressed={view.grid === grid}
+          onClick={() => setView({ ...view, grid })}>{grid ? '缩略图' : '列表'}</button>)}
       </div>
-    </main>
-  )
+    </header>
+    <div ref={content} className="resource-scroll" {...destination(current)} {...context.handlers(null)}>
+      {query && <p>搜索整个 Library · {results.length} 项</p>}
+      <ul className={view.grid ? 'resource-grid' : 'resource-list'}>
+        {results.map(item => <li key={key(item)} className="resource-row" {...context.handlers(item)} data-kind={item.kind}
+          {...(item.kind === 'folder' ? destination(item.id) : {})}>
+          <button className="resource-open" aria-label={item.title} title={item.title} {...selection.source(item, 'folder', open)}>
+            {view.grid && item.kind !== 'folder' && view.mode !== 'left'
+              ? <Thumbnail item={item} card={item.kind === 'card' ? cardsById.get(item.id) : undefined} />
+              : icon(item)}
+            <span>{item.title}</span>
+            <small>{item.kind === 'folder' ? group(item.id).length + ' 项' : item.kind === 'pdf' ? 'PDF' : 'Card'}</small>
+          </button>
+          {more(item)}
+        </li>)}
+      </ul>
+      {!results.length && !error && !pdfErrors && <p className="resource-empty">
+        {loading || !storageReady ? '正在加载…' : query ? '没有匹配的资源' : '此文件夹为空'}
+      </p>}
+    </div>
+  </section>
+
+  return <main ref={selection.surface} className="library-page" data-multi={batch || undefined} aria-label="Library">
+    <div className="library-toolbar">
+      <div className="layout-switch">
+        {(['left','right'] as const).map(side => <button key={side} className="layout-option"
+          aria-pressed={view.mode === 'split' || view.mode === side}
+          onClick={() => setView({ ...view, mode: view.mode === 'split' ? (side === 'left' ? 'right' : 'left') : 'split' })}>
+          <WorkspaceIcon name={side === 'left' ? 'library' : 'folder'} />{side === 'left' ? '树状栏' : '文件夹栏'}
+        </button>)}
+      </div>
+      <input type="search" aria-label="搜索 Library" placeholder="搜索 Library" value={search} onChange={event => { setSearch(event.target.value); selection.focus('folder') }} />
+      <button className="text-button" aria-pressed={batch} disabled={disabled}
+        onClick={() => batch ? selection.clear() : selection.begin()}>{batch ? '完成' : '多选'}</button>
+      {!batch && <>
+        <button className="text-button" disabled={disabled} onClick={() => setForm({ parentId: current, name: '' })}>
+          <WorkspaceIcon name="folder" />新建文件夹</button>
+        <button className="text-button" disabled={disabled} onClick={() => void addCard()}><WorkspaceIcon name="plus" />新建 Card</button>
+        <button className="text-button primary-tool" disabled={disabled} onClick={() => onImport(current)}>
+          <WorkspaceIcon name="import" />导入 PDF</button>
+      </>}
+    </div>
+    {(batch || clipboard) && <div className="library-actions" role={batch ? 'toolbar' : 'group'} aria-label={batch ? '批量操作' : '剪贴板'}>
+      {batch && <>
+        <span>已选 {picked.size} 项</span>
+        <button className="text-button" disabled={disabled} onClick={selection.all}>全选</button>
+        <button className="text-button" disabled={disabled || !picked.size} onClick={() => selection.store(false)}>复制</button>
+        <button className="text-button" disabled={disabled || !picked.size} onClick={() => selection.store(true)}>剪切</button>
+        <button className="text-button" disabled={disabled || !picked.size} onClick={selection.move}>移动到</button>
+        <button className="text-button danger" disabled={disabled || !picked.size} onClick={selection.remove}>删除</button>
+      </>}
+      {clipboard && <>
+        <button className="text-button primary-tool" disabled={disabled} onClick={() => void selection.paste()}>粘贴</button>
+        <span>{clipboard.cut ? '已剪切' : '已复制'} {clipboard.keys.length} 项</span>
+        <button className="tool-button" aria-label="取消粘贴" onClick={selection.cancel}><WorkspaceIcon name="close" /></button>
+      </>}
+    </div>}
+    {error && !picker && <p role="alert">{error}</p>}
+    {pdfErrors && <p role="alert">{pdfErrors}</p>}
+    {importStatus && <p role="status">{importStatus}</p>}
+    {form && <form className="library-form" onSubmit={async event => {
+      event.preventDefault()
+      if (!form.item) {
+        if (await change(data => nameFolder(data, form.name, form.parentId))) {
+          browse(form.parentId)
+          setForm(null)
+        }
+        return
+      }
+      setWriting(true)
+      setError('')
+      try {
+        setData(await onRename(form.item, form.name))
+        setForm(null)
+        setSearch('')
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : '无法重命名。')
+      } finally { setWriting(false) }
+    }}>
+      {form.item ? '重命名' : '新建文件夹'}
+      <input key={form.item ? key(form.item) : 'new'} required autoFocus
+        aria-label={!form.item || form.item.kind === 'folder' ? '文件夹名称' : '资源名称'}
+        onFocus={event => event.currentTarget.select()} onKeyDown={event => { if (event.key === 'Escape') setForm(null) }}
+        value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} />
+      <button className="text-button primary-tool" disabled={disabled}>保存</button>
+      <button type="button" className="text-button" onClick={() => setForm(null)}>取消</button>
+    </form>}
+    <div className="library-panes">
+      <SplitPane left={treePane} right={folderPane} ids={['tree-pane','folder-pane']} labels={['树状栏','文件夹栏']}
+        mode={view.mode} width={view.width} onChange={(mode, width) => setView({ ...view, mode, width })} />
+    </div>
+    <dialog ref={dialog} aria-label="移动到" onCancel={() => setPicker(null)}>
+      {picker && <>
+        <header><strong>移动到</strong>
+          <button className="tool-button" aria-label="关闭" onClick={() => setPicker(null)}><WorkspaceIcon name="close" /></button>
+        </header>
+        <div className="library-target">
+          <button className="tool-button" disabled={!picker.target} aria-label="返回上级"
+            onClick={() => { setError(''); setPicker({ ...picker, target: folderById.get(picker.target!)?.parentId ?? null }) }}>
+            <WorkspaceIcon name="left" /></button>
+          <strong>{picker.target ? folderById.get(picker.target)?.name : '根目录'}</strong>
+        </div>
+        <div className="library-choices">
+          {targets.map(folder =>
+            <button key={folder.id} className="resource-open" disabled={picker.keys.includes(key(folder))}
+              onClick={() => { setError(''); setPicker({ ...picker, target: folder.id }) }}>
+              <WorkspaceIcon name="folder" /><span>{folder.title}</span><WorkspaceIcon name="right" />
+            </button>)}
+          {!targets.length && <p>没有子文件夹</p>}
+        </div>
+        {error && <p role="alert">{error}</p>}
+        <button className="text-button primary-tool" disabled={disabled || picker.keys.some(id => {
+          const item = index.byKey.get(id)
+          return !item || (item.kind === 'folder' && folderContains(folderById, item.id, picker.target))
+        })} onClick={async () => {
+          if (await transfer(picker.keys, picker.target, false)) {
+            setPicker(null)
+            selection.clear()
+          }
+        }}>移动到此处</button>
+      </>}
+    </dialog>
+    {context.menu && <ResourceMenu anchor={context.menu} close={context.close}>
+      <strong>{single ? single.title : selected ? '已选 ' + scope.length + ' 项' : folderById.get(pasteTarget ?? '')?.name ?? 'Library'}</strong>
+      {single && action('打开', () => { selection.clear(); open(single) }, 'right')}
+      {selected && <>
+        {action('复制', () => selection.store(false, scope), 'copy')}
+        {action('剪切', () => selection.store(true, scope), 'cut')}
+      </>}
+      {canPaste && action(single?.kind === 'folder' ? '粘贴到此文件夹' : '粘贴',
+        () => void selection.paste(pasteTarget), 'paste')}
+      {selected && action('移动到', () => choose(scope), 'folder')}
+      {single && action('重命名', () => {
+        setError('')
+        setForm({ item: single, parentId: single.parent, name: single.title })
+      }, 'rename')}
+      <hr />
+      {!batch ? action('多选', () => selection.begin(selected ? key(selected) : undefined), 'select') : <>
+        {selected && !picked.has(key(selected)) && action('加入选区', () => selection.begin(key(selected)), 'plus')}
+        {action('全选', selection.all, 'select')}
+        {action('退出多选', selection.clear, 'close')}
+      </>}
+      {!selected && action('新建文件夹', () => setForm({ parentId: pasteTarget, name: '' }), 'folder')}
+      {single && single.kind !== 'folder' && <>
+        <hr />
+        <p>关联 {single.kind === 'card' ? 'PDF' : 'Cards'} · {related.size}{unknown && '（部分引用待确认）'}</p>
+        {entries.filter(doc => related.has(key(doc))).map(doc =>
+          <button role="menuitem" key={key(doc)} onClick={() => { context.close(); open(doc) }}>
+            <WorkspaceIcon name={doc.kind} /><span>{doc.title}</span>
+          </button>)}
+      </>}
+      {selected && <hr />}
+      {single?.kind === 'folder' && action('删除文件夹，保留内容', () => {
+        if (!window.confirm('删除「' + single.title + '」？内容将移到上一级。')) return
+        void change(data => catalog(data, cards, files).unwrap(single.id)).then(saved => {
+          if (!saved) return
+          if (current === single.id) browse(single.parent)
+          selection.clear()
+        })
+      }, 'folder')}
+      {selected && action('永久删除', () => remove(scope), 'trash')}
+    </ResourceMenu>}
+  </main>
 }

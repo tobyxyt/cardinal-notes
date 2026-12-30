@@ -3,24 +3,6 @@ import WorkspaceIcon from '../WorkspaceIcon'
 import { GENERAL_WORKSPACE, type WorkspaceSession } from './workspaceStorage'
 import './workspacePages.css'
 
-export function Home({ onLibrary, onWorkspaces }: { onLibrary: () => void; onWorkspaces: () => void }) {
-  return (
-    <main className="workspace-page" aria-label="Home">
-      <div className="workspace-page-content">
-        <div className="home-heading"><span className="brand-mark" aria-hidden="true">C</span><h1>Cardinal Notes</h1></div>
-        <div className="home-entries">
-          <button type="button" onClick={onLibrary}>
-            <WorkspaceIcon name="library" /><strong>Library</strong><span>浏览和管理 PDF 与 Card</span>
-          </button>
-          <button type="button" onClick={onWorkspaces}>
-            <WorkspaceIcon name="split" /><strong>Workspaces</strong><span>打开或管理工作区</span>
-          </button>
-        </div>
-      </div>
-    </main>
-  )
-}
-
 export function Workspaces({ items, disabled, onSelect, onCreate, onRename, onDelete }: {
   items: WorkspaceSession[]
   disabled: boolean

@@ -1,12 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import CardWorkspace, { type CardWorkspaceActions } from '../cards/CardWorkspace'
+import { verifySavedCanvas } from '../cards/canvasPersistence'
 import { loadCards, type Card } from '../cards/cardStorage'
 import Library, { type LibraryDocument } from '../library/Library'
 import type { PdfDestination, PdfLink, PdfRegion } from '../pdf/pdfRegion'
 import type { References, Connection } from '../cards/links'
 import WorkspaceLayout from '../WorkspaceLayout'
 import WorkspaceNavigation from '../WorkspaceNavigation'
-import { usePdfWorkspace } from '../pdf/usePdfWorkspace'
+import { PDFS_IMPORTED, usePdfWorkspace } from '../pdf/usePdfWorkspace'
 import { listPdfs } from '../pdf/pdfStorage'
 import type { useWorkspaceSessions } from './useWorkspaceSessions'
 import type { Page } from './useWorkspaceNavigation'
@@ -17,14 +18,14 @@ type RegionTarget = { mode: 'create' } | { mode: 'insert' | 'link' | 'page'; car
   | { mode: 'edit'; cardId: string; id: string; region: PdfRegion }
 
 export default function Editor({
-  cards, onPdfImportingChange, sessions, page, onOpenDocument, onDeleteDocument,
+  cards, onPdfImportingChange, sessions, page, onOpenDocument, onDelete,
 }: {
   cards: RefObject<CardWorkspaceActions | null>
   onPdfImportingChange: (pending: boolean) => void
   sessions: ReturnType<typeof useWorkspaceSessions>
   page: Page
   onOpenDocument: (document: LibraryDocument) => void
-  onDeleteDocument: (document: LibraryDocument & { title: string }) => void
+  onDelete: (keys: string[]) => void
 }) {
   const { active: session, update, commit } = sessions
   const { id: workspaceId, layout } = session
@@ -37,6 +38,7 @@ export default function Editor({
   const [hasUnknownReferences, setHasUnknownReferences] = useState(true)
   const activeCardId = session.card.activeId
   const [cardCatalog, setCardCatalog] = useState<Card[]>([])
+  const importFolder = useRef<string | null>(null)
   const pdfInput = useRef<HTMLInputElement>(null)
   const cancelPdfJump = useCallback(() => setSource(null), [])
   const pdf = usePdfWorkspace(session.pdf, (id) => openInSession('pdf', id), (id) => closeInSession('pdf', id),
@@ -101,7 +103,8 @@ export default function Editor({
     openInSession('card', id)
   }
 
-  function selectPdfFiles() {
+  function selectPdfFiles(folderId: string | null = null) {
+    importFolder.current = folderId
     pdfInput.current?.click()
   }
 
@@ -140,7 +143,7 @@ export default function Editor({
                 workspaceId={workspaceId}
                 reading={session.reading}
                 onReadingChange={(id, view) => { void update(workspaceId, (current) => saveView(current, id, view)) }}
-                onImport={selectPdfFiles}
+                onImport={() => selectPdfFiles()}
                 editingRegion={target?.mode === 'edit' ? target.region : null}
                 selectionMode={target?.mode === 'edit' && target.region.pdfId !== pdf.activeId ? null : target?.mode ?? null}
                 onStartSelection={() => setTarget({ mode: 'create' })}
@@ -178,7 +181,7 @@ export default function Editor({
             <WorkspaceNavigation mode={layout.mode} pdf={pdf} activeCardId={activeCardId} references={references.pdf}
               cards={cardCatalog} manual={manual} automatic={references.pairs}
               onConnection={async (other, add) => { await cards.current?.setConnection(activeCardId, other, add) }}
-              hasUnknownReferences={hasUnknownReferences} onImport={selectPdfFiles} onOpenPdf={openPdf}
+              hasUnknownReferences={hasUnknownReferences} onImport={() => selectPdfFiles()} onOpenPdf={openPdf}
               onOpenCard={openCard} />
           )}
         />
@@ -188,17 +191,35 @@ export default function Editor({
           const files = Array.from(event.currentTarget.files ?? [])
           event.currentTarget.value = ''
           if (!files.length) return
-          void pdf.importFiles(files, showingEditor)
+          void pdf.importFiles(files, showingEditor, importFolder.current)
         }} />
       {page === 'library' && (
-        <Library files={pdf.files} cards={cardCatalog} references={references.pdf} hasUnknownReferences={hasUnknownReferences}
+        <Library onCreateCard={async () => {
+          if (!cards.current) throw new Error('Card 尚未准备好。')
+          return cards.current.addLibraryCard()
+        }} files={pdf.files} cards={cardCatalog} references={references.pdf} hasUnknownReferences={hasUnknownReferences}
           loading={pdf.loading} importDisabled={pdf.loading || pdf.importing} onImport={selectPdfFiles}
           importStatus={pdf.importing ? '正在导入 PDF…' : pdf.notice} pdfErrors={pdf.errors}
           onOpenDocument={(document) => {
             setSelection(null)
             cancelPdfJump()
             onOpenDocument(document)
-          }} onDeleteDocument={onDeleteDocument} />
+          }} onDelete={onDelete} onRename={async (item, name) => {
+            const { renameResource } = await import('../library/batch')
+            const next = await renameResource(item, name)
+            if (item.kind === 'card') cards.current?.refreshCards()
+            if (item.kind === 'pdf') window.dispatchEvent(new Event(PDFS_IMPORTED))
+            return next
+          }} onCopy={async (keys, target) => {
+            const live = cards.current?.captureCanvas()
+            if (live === undefined) throw new Error('当前画布尚未准备好。')
+            if (live) await verifySavedCanvas(live)
+            const { copyResources } = await import('../library/batch')
+            const next = await copyResources(keys, target)
+            cards.current?.refreshCards()
+            window.dispatchEvent(new Event(PDFS_IMPORTED))
+            return next
+          }} />
       )}
     </>
   )

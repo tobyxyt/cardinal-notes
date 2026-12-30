@@ -16,32 +16,15 @@
   font-size: clamp(25px, 4vw, 34px);
   letter-spacing: -.04em;
 }
-.home-heading, .workspace-page-heading {
+.workspace-page-heading {
   display: flex;
   align-items: center;
   gap: 12px;
   margin-bottom: 22px;
 }
-.home-heading .brand-mark { width: 38px; height: 38px; border-radius: 10px; font-size: 21px; }
-.home-entries { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.home-entries button {
-  display: grid;
-  justify-items: start;
-  gap: 7px;
-  padding: 18px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  text-align: start;
-  cursor: pointer;
-  touch-action: manipulation;
-}
-.home-entries button:hover { background: var(--selected); border-color: #d8d2ec; }
-.home-entries svg, .workspace-row-open svg { color: var(--accent); }
-.home-entries strong { font-size: 17px; }
-.home-entries span, .workspace-row-open small { color: var(--muted); }
+.workspace-row-open svg { color: var(--accent); }
+
+.workspace-row-open small { color: var(--muted); }
 .workspace-page-heading { justify-content: space-between; flex-wrap: wrap; }
 .workspace-add.text-button { background: var(--selected); color: var(--accent); }
 .workspace-add svg { width: 16px; height: 16px; }
@@ -91,4 +74,3 @@
 .workspace-row-open:hover:enabled { background: var(--hover); }
 .workspace-page button:disabled { opacity: .44; cursor: default; }
 .workspace-page :is(button, input):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-@media (max-width: 440px) { .home-entries { grid-template-columns: 1fr; } }

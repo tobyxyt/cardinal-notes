@@ -17,7 +17,8 @@ export type CardWorkspaceActions = {
   placeLink: (cardId: string, target: LinkTarget, label: string, objectId?: string) => void
   adjustRegion: (cardId: string, id: string, previous: PdfRegion, region: PdfRegion) => void
   placePdfRegion: (region: PdfRegion, cardId?: string) => void
-  removeCard: (cardId: string) => Promise<void>
+  addLibraryCard: () => Promise<Card>
+  refreshCards: () => void
   captureCanvas: () => LiveCanvas | null | undefined
 }
 
@@ -68,7 +69,13 @@ export default function CardWorkspace({
   }
 
   useImperativeHandle(ref, () => ({
-    removeCard,
+    refreshCards: () => setCards(loadCards()),
+    async addLibraryCard() {
+      const next = await updateCards(latest => ({
+        ...latest, items: [...latest.items, makeCard(latest.items)],
+      }))
+      return next.items[next.items.length - 1]
+    },
     async setConnection(from, to, add) {
       if (!from || !to || from === to || (!add && (hasUnknownReferences || connectedIds(automatic, from).has(to)))) return
       await updateCards(latest => {
@@ -148,28 +155,6 @@ export default function CardWorkspace({
       ...latest,
       items: latest.items.map((card) => card.id === id ? { ...card, title } : card),
     }))
-  }
-
-  async function removeCard(cardId: string) {
-    const queued = await navigator.locks.request(CARD_LIST_KEY, () => {
-      const latest = loadCards()
-      const card = latest.items.find(({ id }) => id === cardId)
-      if (!card) return null
-      const items = latest.items.filter(({ id }) => id !== cardId)
-      const activeId = latest.activeId === cardId ? items[0]?.id ?? '' : latest.activeId
-      const next = saveCards({
-        items,
-        activeId,
-        connections: latest.connections?.filter(pair => !pair.includes(cardId)),
-        pendingDeletes: [...latest.pendingDeletes, card.persistenceKey],
-      })
-
-      // Commit the editor unmount before requesting IndexedDB deletion.
-      pendingRegions.current.delete(card.id)
-      flushSync(() => setCards(next))
-      return card.persistenceKey
-    })
-    if (queued) await finishDeletion(queued)
   }
 
   return (

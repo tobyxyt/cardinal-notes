@@ -1,3 +1,4 @@
+import { updateLibrary, movePdf } from '../library/libraryStorage'
 import { useEffect, useState } from 'react'
 import type { PdfDestination } from './pdfRegion'
 import type { Tabs } from '../workspace/workspaceStorage'
@@ -99,7 +100,7 @@ export function usePdfWorkspace(
     onClose(id)
   }
 
-  async function importFiles(selected: File[], openAfterImport: boolean) {
+  async function importFiles(selected: File[], openAfterImport: boolean, folderId?: string | null) {
     if (!selected.length) return
     setImporting(true)
     onImportingChange(true)
@@ -107,6 +108,7 @@ export function usePdfWorkspace(
     setErrors('')
     let lastImportedId = ''
     const failures: string[] = []
+    const added: string[] = []
     let duplicates = 0
 
     // Process one file at a time to bound the memory used by hashing and validation.
@@ -116,12 +118,20 @@ export function usePdfWorkspace(
         const { file, duplicate } = await importPdf(candidate)
         lastImportedId = file.id
         if (duplicate) duplicates += 1
+        else added.push(file.id)
       } catch (error) {
         const message = error instanceof Error ? error.message : '无法导入 PDF。'
         failures.push(`${candidate.name}（${message}）`)
       }
     }
 
+    if (folderId && added.length) {
+      try {
+        await updateLibrary(data => added.reduce((next, id) => movePdf(next, id, folderId), data))
+      } catch {
+        failures.push('PDF 已导入根目录，无法移入目标文件夹。')
+      }
+    }
     if (lastImportedId) {
       if (openAfterImport) selectPdf(lastImportedId)
       // An import can finish after switching views and returning to the library.

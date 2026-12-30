@@ -20,11 +20,15 @@ let connection: Promise<IDBDatabase> | undefined
 
 function connectDatabase(name: string) {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(name, 1)
-    request.onupgradeneeded = () => {
-      const metadata = request.result.createObjectStore('metadata', { keyPath: 'id' })
-      metadata.createIndex('hash', 'hash', { unique: true })
-      request.result.createObjectStore('files')
+    const request = indexedDB.open(name, 2)
+    request.onupgradeneeded = event => {
+      const metadata = event.oldVersion === 0
+        ? request.result.createObjectStore('metadata', { keyPath: 'id' })
+        : request.transaction!.objectStore('metadata')
+      if (!event.oldVersion) request.result.createObjectStore('files')
+      else metadata.deleteIndex('hash')
+      // Imports still deduplicate in savePdf. Explicit copies share bytes, never IDs.
+      metadata.createIndex('hash', 'hash')
     }
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error)
@@ -92,14 +96,32 @@ export async function readPdf(id: string): Promise<Blob> {
   return blob
 }
 
-export async function deletePdf(id: string) {
+export async function renamePdf(file: PdfFile, name: string) {
+  const db = await openDatabase()
+  return new Promise<void>((resolve, reject) => {
+    const tx = db.transaction('metadata', 'readwrite')
+    tx.oncomplete = () => resolve()
+    tx.onabort = () => reject(tx.error ?? new Error('无法重命名 PDF。'))
+    tx.objectStore('metadata').put({ ...file, name })
+  })
+}
+
+export async function changePdfs(remove: string[], add: { file: PdfFile; blob: Blob }[] = []) {
   const db = await openDatabase()
   return new Promise<void>((resolve, reject) => {
     const transaction = db.transaction(['metadata', 'files'], 'readwrite')
     transaction.oncomplete = () => resolve()
-    transaction.onabort = () => reject(transaction.error ?? new Error('无法删除 PDF。'))
-    transaction.objectStore('metadata').delete(id)
-    transaction.objectStore('files').delete(id)
+    transaction.onabort = () => reject(transaction.error ?? new Error('无法更新 PDF。'))
+    const metadata = transaction.objectStore('metadata')
+    const files = transaction.objectStore('files')
+    for (const id of remove) {
+      metadata.delete(id)
+      files.delete(id)
+    }
+    for (const { file, blob } of add) {
+      metadata.add(file)
+      files.add(blob, file.id)
+    }
   })
 }
 

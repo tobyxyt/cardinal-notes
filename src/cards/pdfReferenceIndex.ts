@@ -75,7 +75,7 @@ export function readReferences(key: string, signal: AbortSignal) {
 
 export function readSettledReferences(key: string) {
   return navigator.locks.request(writerLock(key), { signal: AbortSignal.timeout(5000) }, async () => {
-    return (await savedSources(key)).filter(s => 'pdfId' in s)
+    return savedSources(key)
   }).catch((cause) => {
     if (cause instanceof DOMException && cause.name === 'TimeoutError') {
       throw new Error('Card 画布仍在保存，请稍后重试。')
