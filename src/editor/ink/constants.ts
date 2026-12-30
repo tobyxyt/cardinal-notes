@@ -1,10 +1,6 @@
 import { PenOptions } from './types.js';
 
-/**
- * GoodNotes Fountain Pen Golden Baseline Configuration
- * 实测最接近真实 GoodNotes 钢笔手感的黄金基准配置
- */
-export const GOODNOTES_GOLDEN_BASELINE_CONFIG: PenOptions = {
+export const FOUNTAIN_CONFIG: PenOptions = {
   color: '#1c1917',
   size: 3.5,
   smoothing: 0.60,
@@ -19,7 +15,7 @@ export const GOODNOTES_GOLDEN_BASELINE_CONFIG: PenOptions = {
 
   // Damping & Rectification
   stabilization: 1.20, // 0-200 扩展范围中的 120 舒适档位
-  rectification: 1.00, // 100% 满档拉普拉斯曲线张力纠偏
+  rectification: 1.00, // 减压阻尼
   wobbleFilter: 0.60,
 
   // Psychophysics Non-linear Pressure Curve (Weber-Fechner Law)
@@ -40,7 +36,7 @@ export const GOODNOTES_GOLDEN_BASELINE_CONFIG: PenOptions = {
  * Ballpoint Pen Preset (圆珠笔预设)
  */
 export const BALLPOINT_CONFIG: PenOptions = {
-  ...GOODNOTES_GOLDEN_BASELINE_CONFIG,
+  ...FOUNTAIN_CONFIG,
   penType: 'ballpoint',
   flatness: 0.0,
   size: 2.5,
@@ -52,7 +48,7 @@ export const BALLPOINT_CONFIG: PenOptions = {
  * Brush Pen Preset (秀丽笔/书法毛笔预设)
  */
 export const BRUSH_CONFIG: PenOptions = {
-  ...GOODNOTES_GOLDEN_BASELINE_CONFIG,
+  ...FOUNTAIN_CONFIG,
   penType: 'brush',
   flatness: 0.75,
   size: 4.5,
@@ -65,7 +61,7 @@ export const BRUSH_CONFIG: PenOptions = {
  * Highlighter Preset (荧光笔预设)
  */
 export const HIGHLIGHTER_CONFIG: PenOptions = {
-  ...GOODNOTES_GOLDEN_BASELINE_CONFIG,
+  ...FOUNTAIN_CONFIG,
   penType: 'highlighter',
   flatness: 0.90,
   size: 16.0,
@@ -79,5 +75,5 @@ export const HIGHLIGHTER_CONFIG: PenOptions = {
  * Default SDK Options
  */
 export const DEFAULT_PEN_OPTIONS: PenOptions = {
-  ...GOODNOTES_GOLDEN_BASELINE_CONFIG
+  ...FOUNTAIN_CONFIG
 };

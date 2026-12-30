@@ -211,6 +211,12 @@ export default function ObjectToolbar(props: Props) {
       {selection.length > 1 && <span>已选 {selection.length} 项</span>}
       {!!ink.length && <Palette color={color} change={value => editor.recolorSelectedInk(value)} />}
       {object && <Properties {...props} object={object} key={object.id} />}
+      <button className="tool-button" aria-label="复制所选" title="复制 (Ctrl+C)" onClick={() => void editor.copy()}>
+        <WorkspaceIcon name="copy" />
+      </button>
+      <button className="tool-button" aria-label="剪切所选" title="剪切 (Ctrl+X)" onClick={() => void editor.copy(true)}>
+        <WorkspaceIcon name="cut" />
+      </button>
       <button className="tool-button" aria-label="删除所选" title="删除所选" onClick={() => editor.removeObjects(selection)}>
         <WorkspaceIcon name="trash" />
       </button>

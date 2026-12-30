@@ -1,4 +1,4 @@
-import {goodNotesId,paintPencil,validPencil} from './goodnotes/adapter.js'
+import {isPencilId,paintPencil,validPencil} from './ink/adapter.js'
 import { Image, Path, Text } from 'leafer-ui'
 import type { IUI } from 'leafer-ui'
 import { number, positive } from './document.js'
@@ -60,7 +60,7 @@ export const inkObject: ObjectDefinition<InkData> = {
   type: 'ink',
   validate: (d): d is InkData => typeof d.path === 'string' && /^[Mm][\d\s.,eEACHLMQSTVZachlmqstvz+-]+$/.test(d.path)
     && color(d.color) && number(d.opacity) && d.opacity >= 0 && d.opacity <= 1
-    && (d.algorithm !== goodNotesId || validPencil(d))
+    && (!isPencilId(d.algorithm) || validPencil(d))
     && typeof d.algorithm === 'string' && (d.strokeWidth === undefined || positive(d.strokeWidth)),
   render: ({ data }) => {
     const node=new Path(inkAttrs(data))
@@ -78,6 +78,6 @@ function setInkRenderer(node:IUI,data:InkData) {
   // "normal" makes Leafer copy a viewport-sized temporary canvas using
   // the full stroke bounds, even when those bounds extend off screen.
   node.blendMode='pass-through'
-  if(data.algorithm!==goodNotesId || !validPencil(data))return
+  if(!isPencilId(data.algorithm) || !validPencil(data))return
   paintPencil(node, data)
 }

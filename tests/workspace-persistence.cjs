@@ -65,21 +65,22 @@ async function waitEditor(page, key) {
 }
 
 // A navigation can cancel a pending IndexedDB transaction. Verify the actual
-// stored endpoint before testing reconstruction in a fresh editor.
-async function waitForLineSave(page, id) {
+// stored object before testing reconstruction in a fresh editor.
+async function waitForObjectSave(page, id) {
   const surface = page.locator('.card-surface')
   const expected = await surface.evaluate(({ noteEditor:e },id) => e.committedDocument.objects.find(o => o.id === id),id)
-  await expect.poll(() => surface.evaluate((host,id) => new Promise((resolve,reject) => {
+  expect(expected).toBeDefined()
+  await expect.poll(() => surface.evaluate((host,{type,id}) => new Promise((resolve,reject) => {
     const req = indexedDB.open('cardinal-notes:canvas')
     req.onerror = () => reject(req.error)
     req.onsuccess = () => {
       const db = req.result
-      const get = db.transaction('objects').objectStore('objects').get([host.dataset.key,'line',id])
+      const get = db.transaction('objects').objectStore('objects').get([host.dataset.key,type,id])
       get.onsuccess = () => resolve(get.result)
       get.onerror = () => reject(get.error)
       db.close()
     }
-  }),id)).toEqual(expected)
+  }),{type:expected.type,id})).toEqual(expected)
 }
 
 async function cardState(page) {
@@ -996,6 +997,216 @@ async function verifyLineMarquee(browser, origin) {
   } finally { await page.close() }
 }
 
+async function verifyClipboard(browser, origin) {
+  const page = await browser.newPage({ viewport: { width:1280, height:900 }, hasTouch:true })
+  try {
+    page.setDefaultTimeout(6000)
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    await page.goto(origin)
+    await openGeneral(page)
+    await waitEditor(page)
+    const surface = page.locator('.card-surface')
+    const button = name => page.getByRole('button',{name,exact:true})
+    const objects = () => surface.evaluate(h => h.noteEditor.getDocument().objects)
+    const count = n => expect.poll(async () => (await objects()).length).toBe(n)
+    const first = (await cardState(page)).items[0]
+    await page.locator('input[aria-label="选择 PDF 文件"], .pdf-bar input').setInputFiles({
+      name:'Clipboard.pdf',mimeType:'application/pdf',buffer:makePdf('Clipboard'),
+    })
+    await expect(pdfButton(page,'Clipboard')).toBeVisible(timeout)
+    const pdf = (await getPdfs(page))['Clipboard.pdf']
+    await putShapes(page,pdf,[{id:'region',regionX:45}],true)
+    // Keep platform clipboard contents untouched. Use browser ClipboardItems
+    // and real DOM clipboard events, with a controllable permission boundary.
+    const original = await surface.evaluate((host,{cardId,pdf}) => {
+      Object.defineProperty(navigator,'clipboard',{value:{
+        async write(items) { window.items = items },
+        async read() { return window.items },
+      }})
+      const e = host.noteEditor
+      e.setTool('select')
+      const add = (type,data,x=100) => e.addObject({type,data:{color:'#112233',...data},transform:{x,y:200}})
+      const rect = add('rectangle',{width:100,height:70})
+      add('line',{dx:200,dy:45,bendX:0,bendY:0,startLink:{id:rect,key:'vertex0'}})
+      add('link',{text:'Card',fontSize:18,link:{kind:'card',cardId}},265)
+      add('link',{text:'PDF',fontSize:18,link:{kind:'position',pdfId:pdf,pageNumber:1,x:40,y:70}},310)
+      add('text',{text:'hello <&"中文',fontSize:24},190)
+      add('ink',{path:'M 0 0 L 10 20',algorithm:'test',opacity:1,strokeWidth:3},155)
+      for (const type of ['circle','ellipse','square','triangle','diamond','parallelogram','trapezoid']) {
+        add(type,{width:55,height:55},150)
+      }
+      const list = e.getDocument().objects
+      e.select(list.map(o=>o.id).reverse())
+      host.focus()
+      return list
+    },{cardId:first.id,pdf})
+    await page.keyboard.press('Control+x')
+    await count(0)
+    await button('新建 Card').click()
+    await expect(cardButton(page,2)).toHaveAttribute('aria-pressed','true')
+    const second = (await cardState(page)).items[1]
+    await waitEditor(page,second.persistenceKey)
+    const paste = () => page.evaluate(async () => {
+      const dt = new DataTransfer()
+      for (const item of window.items) for (const type of item.types) {
+        dt.setData(type,await (await item.getType(type)).text())
+      }
+      const event = new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt})
+      document.body.dispatchEvent(event)
+      return event.defaultPrevented
+    })
+    expect(await paste()).toBe(true)
+    await count(original.length)
+    const pasted = await objects()
+    expect(new Set(pasted.map(o=>o.id)).size).toBe(original.length)
+    for (const [i,o] of pasted.entries()) {
+      expect(original.some(p=>p.id === o.id)).toBe(false)
+      const data = structuredClone(original[i].data)
+      if (o.type === 'line') data.startLink.id = pasted[2].id
+      expect(o).toEqual({...original[i],id:o.id,data})
+    }
+    await page.keyboard.press('Control+z')
+    await count(0)
+    await cardButton(page,1).click()
+    await waitEditor(page,first.persistenceKey)
+    await page.keyboard.press('Control+z')
+    expect(await objects()).toEqual(original)
+    await cardButton(page,2).click()
+    await waitEditor(page,second.persistenceKey)
+    await page.keyboard.press('Control+y')
+    expect(await objects()).toEqual(pasted)
+
+    // Both an absent file and an invalid page must reject the entire group.
+    for (const missing of [true,false]) {
+      await page.evaluate(async ({pdf,missing})=>{
+        const html = await (await items[0].getType('text/html')).text()
+        const text = missing ? html.replaceAll(pdf,'missing-pdf') : html.replaceAll('&quot;pageNumber&quot;:1','&quot;pageNumber&quot;:9')
+        window.items = [new ClipboardItem({'text/html':new Blob([text],{type:'text/html'})})]
+      },{pdf,missing})
+      await button('粘贴').tap()
+      await expect(page.getByRole('alert')).toContainText('来源 PDF')
+      expect(await objects()).toEqual(pasted)
+      await page.evaluate(async pdf=>{
+        const html = await (await items[0].getType('text/html')).text()
+        window.items = [new ClipboardItem({'text/html':new Blob([html.replaceAll('missing-pdf',pdf)],{type:'text/html'})})]
+      },pdf)
+    }
+    await surface.evaluate(host=>{
+      const e = host.noteEditor
+      e.setViewport({x:0,y:0,zoom:8})
+      const v = e.getViewportBounds()
+      const id = e.addObject({type:'rectangle',data:{color:'#123456',width:10,height:10},
+        transform:{x:v.x+v.width-16,y:v.y+v.height-16}})
+      e.select([id])
+    })
+    const before = await objects()
+    await button('复制所选').tap()
+    await button('粘贴').tap()
+    await count(before.length+1)
+    const inside = await surface.evaluate(h=>{
+      const e=h.noteEditor, v=e.getViewportBounds(), b=e.copySelection().bounds
+      return b.x>=v.x && b.y>=v.y && b.x+b.width<=v.x+v.width && b.y+b.height<=v.y+v.height
+    })
+    expect(inside).toBe(true)
+    expect((await objects()).at(-1).transform).not.toEqual(before.at(-1).transform)
+    await surface.evaluate(h=>h.noteEditor.undo())
+    await surface.evaluate(h=>{
+      h.noteEditor.select([h.noteEditor.getDocument().objects.at(-1).id])
+      navigator.clipboard.write = async () => { throw new Error('test permission denied') }
+    })
+    await button('剪切所选').tap()
+    await expect(page.getByRole('alert')).toContainText('原对象已保留')
+    expect(await objects()).toEqual(before)
+    await page.evaluate(()=>{
+      window.items = [new ClipboardItem({'text/plain':new Blob(['  alpha\r\n  beta  '],{type:'text/plain'})})]
+    })
+    await button('粘贴').tap()
+    await count(before.length+1)
+    expect((await objects()).at(-1).data.text).toBe('  alpha\n  beta  ')
+    const sendImage = valid => surface.evaluate(async (host,valid)=>{
+      host.focus()
+      const dt = new DataTransfer()
+      const blob = valid ? await new Promise(resolve=>document.createElement('canvas').toBlob(resolve)) : 'invalid'
+      dt.items.add(new File([blob],'test.png',{type:'image/png'}))
+      host.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt}))
+    },valid)
+    await sendImage(true)
+    await count(before.length+2)
+    expect((await objects()).at(-1).type).toBe('image')
+    await sendImage(false)
+    await expect(page.getByRole('alert')).toContainText('无法读取图片')
+    await count(before.length+2)
+    await surface.evaluate(async host=>{
+      const e=host.noteEditor
+      const id=e.getDocument().objects.at(-1).id
+      e.select([id])
+      let release
+      navigator.clipboard.write = () => new Promise(resolve=>{ release=resolve })
+      const pending=e.copy(true)
+      e.updateObject(id,{transform:{x:321}})
+      release()
+      await pending
+    })
+    expect((await objects()).at(-1).transform.x).toBe(321)
+    await expect(page.getByRole('alert')).toContainText('未删除原对象')
+    // A denied read never silently replaces the OS clipboard with old data.
+    await page.evaluate(()=>{ navigator.clipboard.read = async () => { throw new Error('test denied') } })
+    await button('粘贴').tap()
+    await expect(page.getByRole('alert')).toContainText('无法读取剪贴板')
+    await count(before.length+2)
+    await button('粘贴应用内副本').tap()
+    await count(before.length+3)
+    // Copying a connector separately detaches it from the original endpoint.
+    const detached = await surface.evaluate(async host=>{
+      const e=host.noteEditor
+      e.select([e.getDocument().objects.find(o=>o.type==='line').id])
+      host.focus()
+      const dt = new DataTransfer()
+      for (const type of ['copy','paste']) {
+        const event = new ClipboardEvent(type,{bubbles:true,cancelable:true,clipboardData:dt})
+        host.dispatchEvent(event)
+        if (!event.defaultPrevented) return false
+      }
+      return true
+    })
+    expect(detached).toBe(true)
+    await count(before.length+4)
+    expect((await objects()).at(-1).data.startLink).toBeNull()
+    await button('文字').click()
+    await surface.click({position:{x:110,y:190}})
+    const field = page.locator('.card-text-input')
+    await expect(field).toBeFocused()
+    expect(await field.evaluate(node=>{
+      const dt = new DataTransfer()
+      dt.setData('text/plain','keep in the text editor')
+      return node.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt}))
+    })).toBe(true)
+    await page.keyboard.press('Escape')
+    await count(before.length+4)
+    // Simulate another tab committing a newer revision while Card 1 is closed.
+    await page.evaluate(key=>new Promise((resolve,reject)=>{
+      const req=indexedDB.open('cardinal-notes:canvas')
+      req.onerror=()=>reject(req.error)
+      req.onsuccess=()=>{
+        const db=req.result
+        const tx=db.transaction('documents','readwrite')
+        const store=tx.objectStore('documents')
+        const read=store.get(key)
+        read.onsuccess=()=>store.put({...read.result,token:crypto.randomUUID()},key)
+        tx.oncomplete=()=>{db.close();resolve()}
+        tx.onabort=()=>reject(tx.error)
+      }
+    }),first.persistenceKey)
+    await cardButton(page,1).click()
+    await waitEditor(page,first.persistenceKey)
+    expect(await surface.evaluate(h=>h.noteEditor.getSnapshot().canRedo)).toBe(false)
+    expect(await objects()).toEqual(original)
+    expect(errors).toEqual([])
+    console.log('Clipboard mixed objects, cross-Card undo/redo, PDF checks, permission denial, pending cut, images, whitespace and 800% placement passed.')
+  } finally { await page.context().close() }
+}
+
 async function verifyResizeSnap(browser, origin) {
   const page = await browser.newPage({ viewport: { width:1280, height:900 }, hasTouch:true })
   try {
@@ -1293,7 +1504,7 @@ async function verifyConnections(browser, origin) {
     expect((await last()).data.endLink).toEqual({id:rect,key:'center0'})
     await button('撤销').click()
     expect(await objects()).toEqual(before)
-    await waitForLineSave(page,line.id)
+    await waitForObjectSave(page,line.id)
     await page.reload()
     await waitEditor(page)
     expect(await objects()).toEqual(before)
@@ -2187,9 +2398,13 @@ async function verifyTextAndLinkHandles(browser, origin) {
     await expect(button('编辑链接')).toBeVisible()
     await expect(page.getByRole('alert')).toHaveCount(0)
     expect((await objects())[1].transform.x).toBeCloseTo(empty.transform.x+80,0)
+    // Ensure the pre-move record cannot satisfy the subsequent undo check.
+    await waitForObjectSave(page,empty.id)
     await button('撤销').click()
     await page.touchscreen.tap(center.x,center.y)
     await expect(page.getByRole('alert')).toContainText('链接的 Card 已被删除')
+    expect((await objects())[1]).toEqual(empty)
+    await waitForObjectSave(page,empty.id)
     await page.reload()
     await waitEditor(page)
     expect((await objects())[1]).toEqual(empty)
@@ -2439,6 +2654,122 @@ async function verifyLinksAndPinch(browser, origin) {
   } finally { await page.context().close() }
 }
 
+async function verifyProductionInk(browser, origin) {
+  const page = await browser.newPage({ viewport: { width: 1024, height: 768 } })
+  try {
+    await page.goto(origin)
+    await openGeneral(page)
+    await waitEditor(page)
+    const surface = page.locator('.card-surface')
+    await page.getByRole('button', {name:'画笔', exact:true}).click()
+    const box = await surface.boundingBox()
+    await page.mouse.move(box.x+80,box.y+120)
+    await page.mouse.down()
+    for (let i=1;i<=55;i++) await page.mouse.move(box.x+80+i*4,box.y+120+Math.sin(i/5)*32)
+    await page.mouse.up()
+    await expect(page.getByRole('button',{name:'笔迹实验'})).toHaveCount(0)
+    const capture = () => surface.evaluate(({noteEditor:e}) => ({
+      doc:e.getDocument(), revision:e.getSnapshot().revision,
+    }))
+    const base = await capture()
+    expect(base.doc.objects[0].data.algorithm).toBe('goodnotes-ink-1.2')
+    const zoomCheck = await surface.evaluate(async ({noteEditor:e}) => {
+      const doc = e.getDocument()
+      const frame = () => new Promise(requestAnimationFrame)
+      const {x,y} = doc.objects[0].transform
+      let resolves = 0
+      const resolve = e.tiles.resolve.bind(e.tiles)
+      e.tiles.resolve = (...args) => { resolves++; return resolve(...args) }
+      e.content.forceRender()
+      await frame(); await frame(); await frame()
+      resolves = 0
+      for (const zoom of [1.25,1.1,0.8,0.6,0.5]) {
+        e.setViewport({zoom,x:90-x*zoom,y:120-y*zoom})
+        await frame()
+      }
+      const during = resolves
+      const waitStable = async () => {
+        for(let i=0;i<120 && (e.tiles.settling!==undefined || e.tiles.refining);i++) await frame()
+        if (e.tiles.refining) throw Error('Refinement did not converge')
+      }
+      await waitStable()
+      await frame(); await frame()
+      const settled = resolves
+      const view = e.app.tree.canvas.view
+      const sample = () => view.getContext('2d').getImageData(0,0,view.width,view.height).data
+      const a = sample()
+      const levels=new Set([...e.tiles.cache.values()].map(t=>t.level.scale)).size
+      const before=resolves
+      for(const zoom of [1,0.5]){
+        e.setViewport({zoom,x:90-x*zoom,y:120-y*zoom})
+        await waitStable()
+        await frame()
+      }
+      const repeat=resolves-before
+      const again=sample()
+      // Canvas readback can round RGB differently for low-alpha pixels.
+      // Require identical coverage and at most one premultiplied RGB step.
+      if (!a.every((v,i)=>i%4===3 ? v===again[i] : Math.abs(v-again[i])*a[i|3]<=255))
+        throw Error('Zoom round trip changed ink')
+      const scratchWidth=e.tiles.scratch.view.width
+      const tileWidth=e.tiles.cache.values().next().value.surface.view.width
+      const editing=e.tiles.editing
+      e.tiles.editing=()=>true
+      e.content.forceRender()
+      await frame(); await frame(); await frame()
+      const b = sample()
+      e.tiles.editing=editing
+      let area=0, ref=0, delta=0
+      for(let i=3;i<a.length;i+=4) {area+=a[i];ref+=b[i];delta+=Math.abs(a[i]-b[i])}
+      return {during,settled,levels,repeat,area,ref,delta,scale:scratchWidth/tileWidth}
+    })
+    expect(zoomCheck.during).toBeLessThanOrEqual(6)
+    expect(zoomCheck.levels).toBeGreaterThan(1)
+    expect(zoomCheck.repeat).toBe(0)
+    expect(zoomCheck.settled).toBeGreaterThan(0)
+    expect(zoomCheck.area).toBeGreaterThan(0)
+    expect(zoomCheck.delta).toBeGreaterThan(0)
+    expect(zoomCheck.delta/zoomCheck.ref).toBeLessThan(0.65)
+    console.log('4x zoom check',zoomCheck)
+    expect(zoomCheck.scale).toBe(4)
+    expect(await capture()).toEqual(base)
+    await surface.evaluate(({noteEditor:e}) => {
+      const first=e.content.children[0]
+      const draw=first.__draw
+      e.content.forceRender()
+      first.__draw=function(...args){window.oldInkDraws++;return draw.apply(this,args)}
+      window.oldInkDraws=0
+    })
+    await page.mouse.move(box.x+120,box.y+145)
+    await page.mouse.down()
+    await page.mouse.move(box.x+210,box.y+155,{steps:10})
+    await expect(surface.locator('[data-ink-preview]')).toBeVisible()
+    await page.mouse.up()
+    await expect(surface.locator('[data-ink-preview]')).toBeHidden()
+    expect(await page.evaluate(()=>window.oldInkDraws)).toBe(0)
+    expect((await capture()).doc.objects).toHaveLength(2)
+    await page.mouse.move(box.x+155,box.y+185)
+    await surface.evaluate(({noteEditor:e}) => {
+      const resolve=e.tiles.resolve.bind(e.tiles)
+      window.upgradesDuringWriting=0
+      e.tiles.resolve=(...args)=>{
+        if(e.tiles.writing) window.upgradesDuringWriting++
+        return resolve(...args)
+      }
+      e.setViewport({zoom:1.75,x:0,y:0})
+    })
+    await page.mouse.down()
+    await page.mouse.move(box.x+235,box.y+215,{steps:15})
+    await expect(surface.locator('[data-ink-preview]')).toBeVisible()
+    expect(await surface.evaluate(({noteEditor:e})=>e.tiles.writing)).toBe(true)
+    await page.mouse.up()
+    await page.waitForFunction(()=>!document.querySelector('.card-surface').noteEditor.tiles.refining)
+    expect(await page.evaluate(()=>window.upgradesDuringWriting)).toBe(0)
+    expect((await capture()).doc.objects).toHaveLength(3)
+    if(process.env.INK_ZOOM_CAPTURE) await surface.screenshot({path:process.env.INK_ZOOM_CAPTURE})
+  } finally { await page.context().close() }
+}
+
 async function verifyInkZoom(browser, origin) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, hasTouch: true, deviceScaleFactor: 2 })
   try {
@@ -2507,9 +2838,12 @@ async function verifyInkZoom(browser, origin) {
           errors.push(Math.abs(a - 240), Math.abs(b - a - 24 * zoom), Math.abs(line - 240 - offset))
           const actual = e.getSnapshot().viewport.zoom
           if (Math.abs(actual - zoom) > 1e-6) throw Error('Pinch missed target zoom')
-          if (e.tiles.resolution !== e.app.tree.canvas.pixelRatio * actual) throw Error('Stale tile scale')
+          if (e.tiles.settling === undefined && e.tiles.resolution !== e.app.tree.canvas.pixelRatio * actual) throw Error('Stale tile scale')
         }
         pinch('touchend', 0)
+        for(let i=0;i<120 && e.tiles.refining;i++) await frame()
+        await frame()
+        if (e.tiles.resolution !== e.app.tree.canvas.pixelRatio * e.getSnapshot().viewport.zoom) throw Error('Stale final tile scale')
       }
       return { recorded: [first.data.zoom, second.data.zoom], maxError: Math.max(...errors) }
     })
@@ -2554,6 +2888,7 @@ async function verifyMixedInk(browser, origin) {
         const render = async (x, y) => {
           const zoom = 3.125
           e.setViewport({ zoom, x: x - transform.x * zoom, y: y - transform.y * zoom })
+          for(let i=0;i<120 && (e.tiles.settling!==undefined || e.tiles.refining);i++) await frame()
           await frame()
           await frame()
           return context.getImageData(0, 0, width, height).data
@@ -2584,12 +2919,33 @@ async function verifyMixedInk(browser, origin) {
       })
       const tick = () => new Promise(requestAnimationFrame)
       const paint = async () => { e.content.forceRender(); await tick(); await tick(); await tick() }
+      // Read both frames through the same CPU canvas. Repeated readback
+      // on the live canvas can change its rendering backend mid-comparison.
+      const canvas = e.app.tree.canvas.view
+      const snapshot = document.createElement('canvas')
+      snapshot.width = canvas.width
+      snapshot.height = canvas.height
+      const reader = snapshot.getContext('2d', { willReadFrequently: true })
+      reader.globalCompositeOperation = 'copy'
       const pixels = () => {
-        const canvas = e.app.tree.canvas.view
-        return canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data
+        reader.drawImage(canvas,0,0)
+        return reader.getImageData(0,0,canvas.width,canvas.height).data
       }
       e.importDocument(doc)
       e.setViewport({ x:20, y:10, zoom:1 })
+      await paint()
+      for(let i=0;i<120 && (e.tiles.settling!==undefined || e.tiles.refining);i++) await tick()
+      if (e.tiles.settling!==undefined || e.tiles.refining) throw Error('Mixed page did not converge')
+      await paint()
+      const quality = pixels()
+      for (const tile of e.tiles.cache.values()) tile.versions=[]
+      await paint()
+      const rebuilt = pixels()
+      if (!quality.every((v,i)=>v===rebuilt[i])) throw Error('4x tile rebuild changed pixels')
+      // Compare native blending at matching sample densities.
+      const isFountain = e.tiles.isFountain
+      e.tiles.isFountain = () => false
+      for (const tile of e.tiles.cache.values()) tile.versions=[]
       await paint()
       const cached = pixels()
       const editing = e.tiles.editing
@@ -2607,6 +2963,8 @@ async function verifyMixedInk(browser, origin) {
           if (Math.abs(a-b) > 5) { differences++; break }
         }
       }
+      e.tiles.isFountain = isFountain
+      for (const tile of e.tiles.cache.values()) tile.versions=[]
       // A warmed tile should not replay every highlighter during a pan.
       let draws = 0
       for (const node of e.content.children) {
@@ -2617,12 +2975,37 @@ async function verifyMixedInk(browser, origin) {
       draws = 0
       e.setViewport({ x:24, y:12, zoom:1 })
       await paint()
-      return { visible, differences, draws }
+      const panDraws = draws
+      // Reuse a warm level, then cross several levels with a dense page.
+      // Count actual fine-tile builds (a tile may contain many pen runs).
+      const getTile = e.tiles.getTile.bind(e.tiles)
+      let builds=0, reused=0, maxBuilds=0, peak=0
+      e.tiles.getTile = (key,batch,grid,preview) => {
+        if (e.tiles.ready(key,batch)) reused++
+        else if (!preview) builds++
+        const tile=getTile(key,batch,grid,preview)
+        peak=Math.max(peak,e.tiles.cache.size)
+        return tile
+      }
+      for (const zoom of [1.05,1.1,1.35,1.6,2,2.4,1.85,1.31,1.17]) {
+        builds=0
+        e.setViewport({zoom,x:240-216*zoom,y:230-218*zoom},undefined,{x:240,y:230})
+        await tick()
+        maxBuilds=Math.max(maxBuilds,builds)
+        const data = pixels()
+        if (!data.some((v,i)=>i%4===3 && v>0)) throw Error('Blank zoom frame')
+      }
+      for(let i=0;i<120 && (e.tiles.settling!==undefined || e.tiles.refining);i++) await tick()
+      if (e.tiles.settling!==undefined || e.tiles.refining || e.tiles.resolution!==1.17) throw Error('Dense zoom stuck on preview')
+      return { visible, differences, draws:panDraws, reused, maxBuilds, peak }
     })
     expect(result.visible).toBeGreaterThan(10000)
     expect(result.differences).toBeLessThan(result.visible * .001)
     expect(result.draws).toBeLessThan(10)
-    console.log('Mixed ink tiles preserved native blending and reused strokes during pan.')
+    expect(result.reused).toBeGreaterThan(0)
+    expect(result.maxBuilds).toBeLessThanOrEqual(1)
+    expect(result.peak).toBeLessThanOrEqual(51)
+    console.log('Mixed ink tile reuse, blending, pan and progressive zoom passed', result)
   } finally { await page.context().close() }
 }
 
@@ -2747,6 +3130,7 @@ async function run() {
     await verifyCardUi(browser, origin)
     await verifyPaperTouch(browser, origin)
     await verifyLineMarquee(browser, origin)
+    await verifyClipboard(browser, origin)
     await verifyResizeSnap(browser, origin)
     await verifyInteractions(browser, origin)
     await verifyConnections(browser, origin)
@@ -2776,7 +3160,7 @@ async function run() {
       return editor.addObject({ type:'line', transform:{x:112.5,y:107.5}, data:{
         color:'#655ab0',dx:100,dy:50,bendX:0,bendY:0,startLink:{id:'peer-a',key:'center0'} } })
     })
-    await waitForLineSave(peer,pdfLine)
+    await waitForObjectSave(peer,pdfLine)
     await peer.reload()
     await waitEditor(peer, first.persistenceKey)
     const linkedPosition = await peer.evaluate(id => {
@@ -2918,6 +3302,7 @@ async function run() {
     await verifyPdfViewer(browser, origin)
     await verifyTextAndLinkHandles(browser, origin)
     await verifyLinksAndPinch(browser, origin)
+    await verifyProductionInk(browser, origin)
     await verifyInkZoom(browser, origin)
     await verifyMixedInk(browser, origin)
   } finally {

@@ -175,6 +175,9 @@ export default function CardToolbar({ editor, open, insert, adjust, cards, follo
           <span className="card-divider" />
           <button className="tool-button" title="撤销" aria-label="撤销" disabled={!state.canUndo} onClick={() => editor.undo()}>↶</button>
           <button className="tool-button" title="重做" aria-label="重做" disabled={!state.canRedo} onClick={() => editor.redo()}>↷</button>
+          <button className="tool-button" title="粘贴 (Ctrl+V)" aria-label="粘贴" onClick={() => void editor.pasteFromClipboard()}>
+            <WorkspaceIcon name="paste" />
+          </button>
         </div>
       </div>
     </div>

@@ -17,11 +17,12 @@ interface InputTarget {
   getViewport(): Viewport
   twoFingerPan(): boolean
   liveInk(): boolean
-  setViewport(view: Viewport, cursor?: Point): void
+  setViewport(view: Viewport, cursor?: Point, zoomFocus?: Point): void
   pointerMode(pan: boolean, type: string, point: Point): 'pan' | 'select' | 'tool' | 'ink'
   begin(sample: PointerSample): ToolGesture | void
   nativeEnd(cancelled: boolean, point?: Point): void
   key(event: KeyboardEvent): void
+  clipboard(event: ClipboardEvent): void
 }
 
 export function zoomAt(view: Viewport, anchor: Point, zoom: number): Viewport {
@@ -45,6 +46,7 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
   let nativeId: number | undefined
   let pinch: { view: Viewport; center: Point; span: number } | undefined
   let pendingView: Viewport | undefined
+  let pendingFocus: Point | undefined
   let touchRect: DOMRect | undefined
   let dragging = false
   let single = false
@@ -90,7 +92,8 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     if (!pendingView) return
     const view = pendingView
     pendingView = undefined
-    target.setViewport(view)
+    target.setViewport(view, undefined, pendingFocus)
+    pendingFocus = undefined
   }
   const flush = () => {
     flushView()
@@ -113,6 +116,7 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     if (frame !== undefined) win.cancelAnimationFrame(frame)
     frame = undefined
     pendingView = undefined
+    pendingFocus = undefined
     pending = []
     finishDrag(true)
     const prior = active
@@ -168,6 +172,7 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
         pinch ??= { view, center: center(prior, other), span: Math.max(1, distance(prior, other)) }
         dragging = true
         const next = center(point, other)
+        pendingFocus = next
         const zoomed = zoomAt(pinch.view, pinch.center, pinch.view.zoom * distance(point, other) / pinch.span)
         schedule()
         pendingView = { zoom: zoomed.zoom, x: zoomed.x + next.x - pinch.center.x, y: zoomed.y + next.y - pinch.center.y }
@@ -400,6 +405,25 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
   win.addEventListener('keydown', event => {
     if (event.key === 'Alt' && !isEditingText(event)) target.bypass(true)
   }, capture)
+  // Card switches leave focus on the tab. Keep shortcuts local to this
+  // workspace and leave text fields and PDF selections to the browser.
+  const workspace = host.closest('.card-workspace')
+  const cardFocus = () => {
+    const field = doc.activeElement
+    return field === host || (field && workspace?.contains(field) &&
+      field.matches('.card-tabs button, .card-open-select, .card-editor button'))
+  }
+  doc.addEventListener('keydown', event => {
+    if (event.defaultPrevented || !cardFocus() || active || nativeId !== undefined || isEditingText(event)) return
+    if ((event.ctrlKey || event.metaKey) && ['x', 'z', 'y'].includes(event.key.toLowerCase())) target.key(event)
+  }, listen)
+  for (const type of ['copy', 'cut', 'paste'] as const) {
+    doc.addEventListener(type, event => {
+      if (event.defaultPrevented || !cardFocus() || isEditingText(event) || active || nativeId !== undefined) return
+      if (event.type !== 'paste' && doc.getSelection()?.toString()) return
+      target.clipboard(event)
+    }, listen)
+  }
   win.addEventListener('keyup', event => {
     if (event.code === 'Space') space = false
     if (event.key === 'Alt') target.bypass(false)

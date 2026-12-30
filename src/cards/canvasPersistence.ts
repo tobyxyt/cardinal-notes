@@ -1,6 +1,6 @@
 import { normalizeLink } from './links'
 import type { NoteDocument, NoteEditor, NoteObject, Viewport } from '../editor'
-import { emptyDocument, parseDocument } from '../editor/document'
+import { emptyDocument, parseDocument, History } from '../editor/document'
 
 export type CanvasData = { document: NoteDocument; viewport: Viewport }
 export type LiveCanvas = CanvasData & { persistenceKey: string }
@@ -116,6 +116,9 @@ export async function writeCanvas(key: string, data: CanvasData) {
   await save(await database(), key, { data: { document: emptyDocument(), viewport: initialView } }, data)
 }
 
+// Reuse immutable snapshots only while the saved revision still belongs to
+// this tab. The last write may finish after the editor has been unmounted.
+const histories = new Map<string, { token?: string; history: History<NoteDocument> }>()
 const pending = new Map<string, Promise<void>>()
 const failed = new Map<string, { saved: Loaded; draft: CanvasData; error: Error }>()
 
@@ -169,9 +172,14 @@ export async function openCanvas(key: string) {
   const recovery = failed.get(key)
   let saved = recovery?.saved ?? await load(key)
   const data = recovery?.draft ?? saved.data
+  const cached = histories.get(key)
+  const history = cached && cached.token === saved.token
+    ? cached.history : new History(data.document)
 
   function watch(editor: NoteEditor, report: (error: string) => void) {
-    // The editor validates and clones input once. Use its own identity as the delta baseline.
+    // Only consume the cache after mounting. A fast tab switch may cancel an open.
+    histories.delete(key)
+    // Use the editor's document identity as the delta baseline.
     if (!recovery) saved.data = { document: editor.committedDocument, viewport: data.viewport }
     let draft = { document: editor.committedDocument, viewport: data.viewport }
     let timer: number | undefined
@@ -229,12 +237,17 @@ export async function openCanvas(key: string) {
         closed = true
         checkpoint()
         unsubscribe()
+        if (history.canUndo || history.canRedo) {
+          const entry = { token: saved.token, history }
+          histories.set(key, entry)
+          void pending.get(key)?.then(() => { entry.token = saved.token })
+        }
         document.removeEventListener('visibilitychange', visibility)
         window.removeEventListener('pagehide', checkpoint)
       },
     }
   }
-  return { data, watch, fresh: !saved.token && !recovery }
+  return { data, history, watch, fresh: !saved.token && !recovery }
 }
 
 export async function deleteCanvas(key: string) {
@@ -245,4 +258,5 @@ export async function deleteCanvas(key: string) {
     tx.objectStore('views').delete(key)
   })
   failed.delete(key)
+  histories.delete(key)
 }

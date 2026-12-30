@@ -1,15 +1,33 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { createEditor, type NoteEditor } from '../editor'
+import { createEditor, type NoteEditor, type NoteObject } from '../editor'
+import { readPdf } from '../pdf/pdfStorage'
 import type { PdfDestination, PdfRegion } from '../pdf/pdfRegion'
 import type { Card } from './cardStorage'
 import { openCanvas } from './canvasPersistence'
-import { allowReferenceWrites } from './pdfReferenceIndex'
+import { allowReferenceWrites, sourcesIn } from './pdfReferenceIndex'
 import { linkDefinition } from './CanvasLink'
 import { type LinkTarget, type PickPdf } from './links'
 import { pdfRegionDefinition } from './PdfRegionShape'
 import PaperControls from './PaperControls'
 import CardToolbar from './CardToolbar'
 import './CardEditor.css'
+
+async function checkPasteResources(objects: NoteObject[]) {
+  const pages = new Map<string, number>()
+  for (const source of sourcesIn(objects)) {
+    if ('pdfId' in source) pages.set(source.pdfId, Math.max(source.pageNumber, pages.get(source.pdfId) ?? 0))
+  }
+  if (!pages.size) return
+  const { acquirePdfDocument } = await import('../pdf/pdfDocument')
+  for (const [id, page] of pages) {
+    // An open PDF can still be cached after its file was deleted.
+    await readPdf(id)
+    const handle = acquirePdfDocument(id)
+    try {
+      if ((await handle.promise).numPages < page) throw new Error('Missing PDF page')
+    } finally { handle.release() }
+  }
+}
 
 type Props = {
   card: Card
@@ -28,6 +46,7 @@ export default function CardEditor(props: Props) {
   useLayoutEffect(() => { callbacks.current = props })
   const [editor, setEditor] = useState<NoteEditor>()
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState<{ message: string; localPaste?: () => void }>()
   const [missing, setMissing] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const retry = useRef<() => void>(() => {})
@@ -55,7 +74,9 @@ export default function CardEditor(props: Props) {
         const session = await openCanvas(persistenceKey)
         if (disposed) return
         current = createEditor(element, {
-          document: session.data.document, externalPaper: true,
+          history: session.history, externalPaper: true,
+          checkPasteResources,
+          clipboardNotice: (message, localPaste) => setNotice(message ? { message, localPaste } : undefined),
           selectionColor: getComputedStyle(element).getPropertyValue('--focus').trim(),
         })
         current.registerObject(pdfRegionDefinition(region => callbacks.current.onOpenPdfSource(region)))
@@ -89,6 +110,10 @@ export default function CardEditor(props: Props) {
     <div className="card-surface" ref={host} aria-label="Card 画布" data-key={persistenceKey}
       data-ready={!!editor} />
     {editor && <CardToolbar editor={editor} follow={follow} cards={props.cards.filter(card => card.id !== id)} adjust={props.onAdjust} insert={props.onStartPdfRegion} open={props.onOpenPdfSource} />}
+    {notice && <div role="alert" className="card-save-error">{notice.message}
+      {notice.localPaste && <button className="text-button" onClick={notice.localPaste}>粘贴应用内副本</button>}
+      <button className="text-button" onClick={() => setNotice(undefined)}>关闭</button>
+    </div>}
     {missing && <div role="alert" className="card-save-error">链接的 Card 已被删除。
       <button className="text-button" onClick={() => setMissing(false)}>关闭</button>
     </div>}

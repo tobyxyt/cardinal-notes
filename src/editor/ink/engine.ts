@@ -7,14 +7,7 @@ import { evaluatePressureCurve } from './math/pressure.js';
 import { computeFlatnessMultiplier, drawNibStamp } from './math/flatness.js';
 import { drawTail } from './ribbon.js';
 
-/**
- * GoodNotesInkEngine
- * 核心仿生墨迹渲染引擎
- */
-export class GoodNotesEngine {
-  public name = 'goodnotes-ink';
-  public description = 'GoodNotes 仿生墨迹渲染引擎';
-
+export class CardinalInkEngine {
   private samples: StrokePoint[] = [];
   private points: StrokePoint[] = [];
   private curvePoints: CurvePoint[] = [];
@@ -59,8 +52,8 @@ export class GoodNotesEngine {
     for (const rawPt of newPoints) {
       this.samples.push(rawPt);
       const pt = { ...rawPt };
-      const prevRaw = this.points[this.points.length - 1];
-      const dist = Math.hypot(pt.x - prevRaw.x, pt.y - prevRaw.y);
+      const prevFiltered = this.points[this.points.length - 1];
+      const dist = Math.hypot(pt.x - prevFiltered.x, pt.y - prevFiltered.y);
 
       // 1. 等距降噪重采样 (若开启直线抗抖)
       if (options.resampleStep && options.resampleStep > 0.5) {
@@ -70,10 +63,10 @@ export class GoodNotesEngine {
         const wobbleThresh = (options.wobbleFilter ?? 0.60) * 1.5;
         if (wobbleThresh > 0 && this.points.length >= 2 && dist < wobbleThresh) {
           const pA = this.points[this.points.length - 2];
-          const v1x = prevRaw.x - pA.x;
-          const v1y = prevRaw.y - pA.y;
-          const v2x = pt.x - prevRaw.x;
-          const v2y = pt.y - prevRaw.y;
+          const v1x = prevFiltered.x - pA.x;
+          const v1y = prevFiltered.y - pA.y;
+          const v2x = pt.x - prevFiltered.x;
+          const v2y = pt.y - prevFiltered.y;
           if (v1x * v2x + v1y * v2y < 0) {
             continue; // 忽略高频亚像素抖动
           }
@@ -85,16 +78,16 @@ export class GoodNotesEngine {
       if (options.stabilization > 0) {
         const s = options.stabilization;
         const stabWeight = s <= 1.0 ? s * 0.85 : Math.min(0.95, 0.85 + (s - 1.0) * 0.10);
-        pt.x = prevRaw.x * stabWeight + pt.x * (1 - stabWeight);
-        pt.y = prevRaw.y * stabWeight + pt.y * (1 - stabWeight);
-        pt.pressure = prevRaw.pressure * stabWeight + pt.pressure * (1 - stabWeight);
+        pt.x = prevFiltered.x * stabWeight + pt.x * (1 - stabWeight);
+        pt.y = prevFiltered.y * stabWeight + pt.y * (1 - stabWeight);
+        pt.pressure = prevFiltered.pressure * stabWeight + pt.pressure * (1 - stabWeight);
       }
 
       // 3. 侧向摩擦阻尼与方向向量滤波 (可选直线消瘤)
       if (options.lateralDrag || options.headingFilter || options.railTension) {
         const hf = this.points.length === 1 ? 0 : Math.min(0.98, options.headingFilter || 0.82);
-        const rawDx = pt.x - prevRaw.x;
-        const rawDy = pt.y - prevRaw.y;
+        const rawDx = pt.x - prevFiltered.x;
+        const rawDy = pt.y - prevFiltered.y;
         this.headingVx = this.headingVx * hf + rawDx * (1 - hf);
         this.headingVy = this.headingVy * hf + rawDy * (1 - hf);
         const headLen = Math.hypot(this.headingVx, this.headingVy) || 1;
@@ -103,8 +96,8 @@ export class GoodNotesEngine {
         const latOffset = rawDx * nx + rawDy * ny;
         const rail = Math.abs(latOffset) < dist * 0.43 ? (options.railTension ?? 0) : 0;
         const dampLat = latOffset * (1 - Math.min(0.85, (options.lateralDrag ?? 0) * 0.72 + rail * 0.52));
-        pt.x = prevRaw.x + (rawDx - latOffset * nx) + dampLat * nx;
-        pt.y = prevRaw.y + (rawDy - latOffset * ny) + dampLat * ny;
+        pt.x = prevFiltered.x + (rawDx - latOffset * nx) + dampLat * nx;
+        pt.y = prevFiltered.y + (rawDy - latOffset * ny) + dampLat * ny;
       }
 
       // 4. 计算运笔方向角
@@ -112,11 +105,11 @@ export class GoodNotesEngine {
       if (options.headingFilter && options.headingFilter > 0) {
         strokeAngle = Math.atan2(this.headingVy, this.headingVx);
       } else {
-        strokeAngle = Math.atan2(pt.y - prevRaw.y, pt.x - prevRaw.x);
+        strokeAngle = Math.atan2(pt.y - prevFiltered.y, pt.x - prevFiltered.x);
       }
 
       // 5. 计算有效线宽
-      const targetWidth = this.computeEffectiveWidth(pt, prevRaw, strokeAngle, options);
+      const targetWidth = this.computeEffectiveWidth(pt, prevFiltered, strokeAngle, options);
 
       // 6. 粘滞平滑阻尼
       const visc = options.widthViscosity ?? 0;
@@ -164,9 +157,29 @@ export class GoodNotesEngine {
     }
   }
 
-  // Leafer supplies an already transformed context. Keep the 1.2 filter
+  // Leafer supplies an already transformed context. Keep the filter
   // state and geometry cached on the mounted node, never a bitmap.
   public get controls(): readonly CurvePoint[] { return this.curvePoints; }
+
+  // Replay only. Symmetric exponential smoothing over distance keeps turns
+  // and timing intact and avoids a directional delay in the pressure profile.
+  public smoothWidths(size: number) {
+    const points = this.curvePoints;
+    if (points.length < 3) return;
+    const radius = Math.max(2, Math.min(10, size * 1.5));
+    const widths = points.map(p => p.width);
+    for (const step of [1, -1]) {
+      let i = step === 1 ? 0 : points.length - 1;
+      let width = points[i].width;
+      for (i += step; i >= 0 && i < points.length; i += step) {
+        const p = points[i], prev = points[i-step];
+        const distance = Math.hypot(p.x-prev.x, p.y-prev.y);
+        width += (p.width-width) * -Math.expm1(-distance/radius);
+        widths[i] += (width-p.width)/2;
+      }
+    }
+    points.forEach((p,i) => { p.width = widths[i]; });
+  }
 
   public paint(c: CanvasRenderingContext2D, options: PenOptions, up?: StrokePoint): void {
     const first = this.curvePoints[0];

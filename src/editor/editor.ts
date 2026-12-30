@@ -6,13 +6,14 @@ import { linked, readSnapping, saveSnapping, snapGesture, snapRadius, resolveLin
 import { anchored, handleDrag, hitHandle } from './touchTransform.js'
 import { clamp, include } from './paper.js'
 import { InkTiles } from './inkTiles.js'
-import { goodNotesInk, PencilLayer } from './goodnotes/adapter.js'
+import { cardinalInk, PencilLayer } from './ink/adapter.js'
 import { App, Group, Rect, RenderEvent } from 'leafer-ui'
 import type { IUI } from 'leafer-ui'
 import { EditorEvent, EditorMoveEvent, EditorRotateEvent, EditorScaleEvent, EditorSkewEvent } from '@leafer-in/editor'
 import { openText } from './textInput.js'
 import { geometryObjects, shapes, isGeometry, lockAspect, bakeSize, vertices, local, world, type ShapeData } from './geometry.js'
-import { emptyDocument, History, identity, number, parseDocument, validObject, validPaper, validTransform } from './document.js'
+import { emptyDocument, History, identity, number, parseDocument, record, validObject, validPaper, validTransform } from './document.js'
+import { localCopy, writeTransfer, loadImage, readClipboard, readTransfer, writeClipboard, type Box, type Clip, type Pasted, type PastedImage } from './clipboard.js'
 import type { NoteDocument, NoteObject, ObjectData, Paper, Point, Transform } from './document.js'
 import type { DrawingTool, Draft, InkAlgorithm, ObjectDefinition, PointerSample, ToolGesture } from './extensions.js'
 import { attachInput, zoomAt } from './input.js'
@@ -20,7 +21,12 @@ import type { FingerDrag, Viewport } from './input.js'
 import { arrowSize, bakeTextSize, imageObject, inkObject, isText, textObject, type TextData } from './objects.js'
 import { builtInTools } from './tools.js'
 
-export interface EditorOptions { document?: NoteDocument; tool?: string; infinite?: boolean; externalPaper?: boolean; selectionColor?: string }
+export interface EditorOptions {
+  document?: NoteDocument; tool?: string; infinite?: boolean; externalPaper?: boolean; selectionColor?: string
+  history?: History<NoteDocument>
+  clipboardNotice?: (message: string, localPaste?: () => void) => void
+  checkPasteResources?: (objects: NoteObject[]) => Promise<void>
+}
 export interface EditorSnapshot {
   readonly tool: string
   readonly color: string
@@ -53,6 +59,8 @@ export interface EditorObserver {
 interface Mounted { object: NoteObject; node: IUI; definition?: ObjectDefinition }
 
 const hasPresets = (id: string) => id === 'pen' || id === 'highlighter' || id === 'text'
+
+const newId = () => globalThis.crypto?.randomUUID?.() ?? 'obj-' + Math.random().toString(36).slice(2)
 
 const transformFrom = (node: Partial<Transform>): Transform => ({
   x: node.x ?? 0, y: node.y ?? 0, scaleX: node.scaleX ?? 1, scaleY: node.scaleY ?? 1,
@@ -107,13 +115,17 @@ export class NoteEditor {
   private restoreHost: () => void
   private destroyed = false
   private observer?: EditorObserver
+  private readonly clipboardNotice: NonNullable<EditorOptions['clipboardNotice']>
+  private readonly checkPasteResources?: EditorOptions['checkPasteResources']
 
   constructor(private host: HTMLElement, options: EditorOptions = {}) {
     this.tiles = new InkTiles(this.content, node => this.getNodeObject(node), () => this.dirty.size > 0 || this.previewingShape, !!options.externalPaper)
     this.overlay = new SnapOverlay(host)
     this.finite = !options.infinite
     this.pencil=new PencilLayer(host)
-    this.history = new History(options.document ? parseDocument(options.document) : emptyDocument())
+    this.clipboardNotice = options.clipboardNotice ?? (() => {})
+    this.checkPasteResources = options.checkPasteResources
+    this.history = options.history ?? new History(options.document ? parseDocument(options.document) : emptyDocument())
     for (const shape of geometryObjects) this.registerObject(shape as ObjectDefinition)
     this.registerObject(inkObject)
     this.registerObject(textObject)
@@ -212,7 +224,7 @@ export class NoteEditor {
       },
       liveInk: () => (this.tool==='pen'||this.tool==='highlighter'),
       twoFingerPan: () => this.preferences.twoFingerPan,
-      setViewport: (view, cursor) => this.setViewport(view, cursor),
+      setViewport: (view, cursor, focus) => this.setViewport(view, cursor, focus),
       pointerMode: (pan, type, point) => pan || this.tool === 'pan' ? 'pan'
         : type === 'pen' && this.useLasso(point) ? 'tool' : this.tool === 'select' ? 'select'
         : this.tool === 'pen' || this.tool === 'highlighter' ? 'ink' : 'tool',
@@ -224,6 +236,7 @@ export class NoteEditor {
         if (click && !this.textInput) this.hitArrow(up)
       },
       key: event => this.handleKey(event),
+      clipboard: event => this.handleClipboard(event),
     })
     // Drain coalesced input before Leafer paints, not on a second frame.
     this.app.tree.on(RenderEvent.END, this.pencil.rendered)
@@ -833,7 +846,7 @@ export class NoteEditor {
     this.fitPaper()
   }
 
-  setViewport(view: Readonly<Viewport>, cursor?: Point) {
+  setViewport(view: Readonly<Viewport>, cursor?: Point, zoomFocus?: Point) {
     if (!number(view.x) || !number(view.y) || !number(view.zoom)) throw new Error('Invalid viewport.')
     const zoom = clamp(view.zoom, 0.01, 8)
     let { x, y } = view
@@ -845,6 +858,7 @@ export class NoteEditor {
       y = clamp(y, my - (paper.y + paper.height) * zoom, this.host.clientHeight - my - paper.y * zoom)
     }
     if (this.snapshot && x === this.viewport.x && y === this.viewport.y && zoom === this.viewport.zoom) return
+    if (zoom !== this.viewport.zoom) this.tiles.zoomChanged(zoomFocus ?? cursor)
     this.viewport = { x, y, zoom }
     this.textInput?.place(this.viewport)
     this.stage.set({ x, y, scaleX: zoom, scaleY: zoom })
@@ -866,7 +880,7 @@ export class NoteEditor {
 
   zoomBy(factor: number, anchor = this.viewportCenter()) {
     if (!number(factor) || factor <= 0) throw new Error('Invalid zoom factor.')
-    this.setViewport(zoomAt(this.viewport, anchor, this.viewport.zoom * factor))
+    this.setViewport(zoomAt(this.viewport, anchor, this.viewport.zoom * factor), undefined, anchor)
   }
 
   fitPaper(content = false) {
@@ -877,6 +891,177 @@ export class NoteEditor {
     const zoom = clamp(Math.min((center.x * 2 - 88) / box.width, (center.y * 2 - top - bottom) / box.height), .01, 8)
     this.setViewport({ zoom, x: center.x - (box.x + box.width / 2) * zoom,
       y: center.y + (top - bottom) / 2 - (box.y + box.height / 2) * zoom })
+  }
+
+  /** Selected objects in stacking order, detached from the document. */
+  copySelection(): Clip | undefined {
+    this.finishInput()
+    const ids = new Set(this.controls.selection)
+    const objects = this.history.current.objects.filter(o => ids.has(o.id))
+    if (!objects.length) return
+    this.app.tree.updateLayout()
+    let bounds: Box | undefined
+    for (const { id } of objects) {
+      const b = this.nodes.get(id)?.node.getBounds('stroke', 'local')
+      if (b) bounds = bounds ? include(bounds, b) : { x: b.x, y: b.y, width: b.width, height: b.height }
+    }
+    const text = objects.flatMap(o => isText(o.type) && o.data.text ? [String(o.data.text)] : []).join('\n')
+    return { objects: structuredClone(objects), bounds: bounds!, text }
+  }
+
+  // One history entry with fresh IDs. Connectors keep links inside the copied
+  // set and release the rest where they are. Resource references stay in data.
+  private paste(clip: Clip): string[] {
+    this.finishInput()
+    const doc = this.history.current
+    const ids = new Map<string, string>()
+    const sources = clip.objects
+    for (const o of sources) {
+      if (!validObject(o) || ids.has(o.id) || !this.definitions.get(o.type)?.validate(o.data)) return []
+      ids.set(o.id, newId())
+    }
+    if (!sources.length) return []
+    const view = this.getViewportBounds(), b = clip.bounds
+    const step = 24 / this.viewport.zoom
+    const fit = (position: number, size: number, start: number, space: number) =>
+      size > space || position + size <= start || position >= start + space
+        ? start + (space-size)/2 : clamp(position,start,start+space-size)
+    let dx = fit(b.x,b.width,view.x,view.width) - b.x
+    let dy = fit(b.y,b.height,view.y,view.height) - b.y
+    const [first] = sources
+    const peers = doc.objects.filter(o => o.type === first.type)
+    const taken = (x: number,y: number) => peers.some(o =>
+      Math.abs(o.transform.x - first.transform.x - x) < .5 && Math.abs(o.transform.y - first.transform.y - y) < .5)
+    // Try the opposite direction at an edge, without moving any member
+    // independently or changing the scale of oversized groups.
+    if (taken(dx,dy)) {
+      outer: for (let i = 1; i <= 100; i++) {
+        for (const [sx,sy] of [[1,1],[-1,-1],[-1,1],[1,-1],[1,0],[0,1],[-1,0],[0,-1]]) {
+          const x = b.width >= view.width ? dx : clamp(b.x+dx+sx*i*step,view.x,view.x+view.width-b.width)-b.x
+          const y = b.height >= view.height ? dy : clamp(b.y+dy+sy*i*step,view.y,view.y+view.height-b.height)-b.y
+          if (!taken(x,y)) { dx = x; dy = y; break outer }
+        }
+      }
+    }
+    const pasted = sources.map(({ id, type, transform, original, data }) => {
+      const copy = structuredClone(data)
+      for (const key of ['startLink', 'endLink']) {
+        const link = copy[key]
+        if (record(link) && typeof link.id === 'string') copy[key] = ids.has(link.id) ? { ...link, id: ids.get(link.id)! } : null
+      }
+      const { scaleX, scaleY, rotation } = transform
+      return { id: ids.get(id)!, type, data: copy,
+        original: original ? { ...original } : { scaleX, scaleY, rotation },
+        transform: { ...transform, x: transform.x + dx, y: transform.y + dy } }
+    })
+    this.commit({ ...doc, objects: [...doc.objects, ...pasted] })
+    const created = pasted.map(o => o.id)
+    this.select(created)
+    return created
+  }
+
+  pasteText(text: string) {
+    const value = text.replace(/\r\n?/g, '\n')
+    if (!value) return
+    const { size, color } = this.preferences.text
+    const view = this.getViewportBounds()
+    const long = value.split('\n').some(line => line.length > 60)
+    const width = long ? Math.min(480, view.width * .8) : undefined
+    const id = this.addObject({ type: 'text', data: { text: value, fontSize: size, color, ...(width ? { width } : {}) },
+      transform: { x: view.x + view.width / 2 - (width ?? 0) / 2, y: view.y + view.height / 2 - size } })
+    this.select([id])
+    return id
+  }
+
+  pasteImage({ url, width, height }: PastedImage) {
+    const view = this.getViewportBounds()
+    const scale = Math.min(1, view.width * .7 / width, view.height * .7 / height)
+    const id = this.addObject({ type: 'image', data: { url, width, height }, transform: {
+      x: view.x + (view.width - width * scale) / 2, y: view.y + (view.height - height * scale) / 2, scaleX: scale, scaleY: scale,
+    } })
+    this.select([id])
+    return id
+  }
+
+  async copy(cut = false) {
+    const clip = this.copySelection()
+    if (!clip) return
+    this.clipboardNotice('')
+    const revision = this.revision
+    try {
+      const current = await writeClipboard(clip)
+      if (!cut || this.destroyed) return
+      if (!current || revision !== this.revision) {
+        this.clipboardNotice('操作期间内容已更改，未删除原对象。')
+        return
+      }
+      if (this.host.ownerDocument.activeElement?.closest('.object-toolbar')) this.host.focus({ preventScroll:true })
+      this.removeObjects(clip.objects.map(o => o.id))
+    } catch {
+      if (!this.destroyed) this.offerLocalPaste(cut ? '剪切失败，原对象已保留。' : '无法写入系统剪贴板。')
+    }
+  }
+
+  // The OS may have newer content. Never silently substitute a cached object.
+  private offerLocalPaste(message: string) {
+    const clip = localCopy()
+    this.clipboardNotice(message, clip ? () => void this.insertPasted({ clip }) : undefined)
+  }
+
+  async pasteFromClipboard() {
+    this.finishInput()
+    try {
+      const content = await readClipboard()
+      if (this.destroyed) return
+      if (content) await this.insertPasted(content)
+      else this.clipboardNotice('剪贴板中没有可粘贴的内容。')
+    } catch {
+      if (!this.destroyed) this.offerLocalPaste('无法读取剪贴板，请检查剪贴板权限。')
+    }
+  }
+
+  private async insertPasted(content: Pasted) {
+    if (this.destroyed) return
+    this.clipboardNotice('')
+    try {
+      if ('clip' in content) {
+        try {
+          await this.checkPasteResources?.(content.clip.objects)
+        } catch {
+          if (!this.destroyed) this.clipboardNotice('找不到来源 PDF 或对应页，未粘贴任何对象。')
+          return
+        }
+        if (!this.destroyed && !this.paste(content.clip).length) this.clipboardNotice('无法粘贴这组对象，内容无效或不受支持。')
+      } else if ('text' in content) this.pasteText(content.text)
+      else {
+        const image = await loadImage(content.image)
+        if (!this.destroyed) this.pasteImage(image)
+      }
+    } catch {
+      if (!this.destroyed) this.clipboardNotice('image' in content ? '无法读取图片，请尝试 PNG 或 JPEG 格式。' : '粘贴失败，请检查剪贴板内容。')
+    }
+  }
+
+  private handleClipboard(event: ClipboardEvent) {
+    const data = event.clipboardData
+    if (!data) return
+    if (event.type === 'paste') {
+      const content = readTransfer(data)
+      if (!content) return
+      event.preventDefault()
+      void this.insertPasted(content)
+      return
+    }
+    const clip = this.copySelection()
+    if (!clip) return
+    event.preventDefault()
+    try {
+      writeTransfer(data,clip)
+      this.clipboardNotice('')
+      if (event.type === 'cut') this.removeObjects(clip.objects.map(o => o.id))
+    } catch {
+      this.clipboardNotice('写入剪贴板失败，原对象已保留。')
+    }
   }
 
   undo(): boolean {
@@ -950,7 +1135,7 @@ export class NoteEditor {
     }
   }
 
-  private makeObject<D extends ObjectData>(draft: Draft<D>, id: string = globalThis.crypto?.randomUUID?.() ?? 'obj-' + Math.random().toString(36).slice(2)) {
+  private makeObject<D extends ObjectData>(draft: Draft<D>, id: string = newId()) {
     const object = { type: draft.type, id, transform: transformFrom(draft.transform ?? {}), data: draft.data }
     if (!validObject(object)) throw new Error('Invalid object.')
     this.checkData([object])
@@ -1164,6 +1349,7 @@ export class NoteEditor {
     let live=false
     const cleanup = () => {
       if(live) {
+        this.tiles.setWriting(false)
         if(additions.length) this.pencil.finish()
         else this.pencil.clear()
       }
@@ -1172,7 +1358,7 @@ export class NoteEditor {
       hidden.forEach(({ node, visible, hittable }) => node.set({ visible, hittable }))
     }
     const tool = this.tools.get(this.tool)!
-    const source = goodNotesInk
+    const source = cardinalInk
     const trace = this.tool === 'pen' || this.tool === 'highlighter' ? this.observer?.ink(start, source) : undefined
     let gesture: ToolGesture | void
     const finish = (end?: PointerSample) => {
@@ -1198,6 +1384,7 @@ export class NoteEditor {
         nib:this.nib, zoom:this.viewport.zoom,
         liveInk: style=>{
           live=true
+          this.tiles.setWriting(true)
           return this.pencil.start(start,style,this.viewport)
         },
         preview: draft => this.setPreview(draft),
@@ -1307,7 +1494,13 @@ export class NoteEditor {
   private handleKey(event: KeyboardEvent) {
     const lower = event.key.toLowerCase()
     const command = event.metaKey || event.ctrlKey
-    if (command && (lower === 'z' || lower === 'y')) {
+    if (command && lower === 'x' && !event.altKey && !event.shiftKey && this.controls.selection.length &&
+      !this.host.ownerDocument.getSelection()?.toString() && typeof navigator.clipboard?.write === 'function') {
+      // A native cut event cannot confirm the OS write. Prefer the async
+      // keyboard path where available, keeping the gesture for WebKit.
+      event.preventDefault()
+      void this.copy(true)
+    } else if (command && (lower === 'z' || lower === 'y')) {
       event.preventDefault()
       if (lower === 'y' || event.shiftKey) this.redo()
       else this.undo()

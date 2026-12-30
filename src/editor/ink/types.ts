@@ -1,8 +1,3 @@
-/**
- * goodnotes-ink - TypeScript Type Definitions
- * Probably the open-source JS handwriting canvas closest to GoodNotes fountain pen feel.
- */
-
 export interface StrokePoint {
   x: number;
   y: number;
@@ -23,7 +18,7 @@ export interface PenOptions {
   penType: PenType;
   simulatePressure: boolean;
 
-  // GoodNotes Core Handwriting Feel Parameters
+  // Nib and pressure
   tipSharpness: number;        // 0.0 - 1.0 (出锋锐度, e.g. 0.66)
   pressureSensitivity: number; // 0.0 - 1.0 (压力敏感度, e.g. 0.66)
   flatness: number;            // 0.0 - 1.0 (扁平切角比例, e.g. 0.66)
@@ -31,7 +26,7 @@ export interface PenOptions {
 
   // Stabilization & Rectification
   stabilization: number;       // 0.0 - 2.0 (阻尼平滑系数, e.g. 1.20)
-  rectification: number;       // 0.0 - 1.0 (拉普拉斯几何纠偏张力, e.g. 1.00)
+  rectification: number;       // 0.0 - 1.0 (减压阻尼, e.g. 1.00)
   wobbleFilter: number;        // 0.0 - 1.0 (玻璃微抖抑制门限, e.g. 0.60)
 
   // Non-linear Pressure Transfer Model (Psychophysics)
@@ -42,7 +37,7 @@ export interface PenOptions {
 
   // Straight Stroke Anti-Wobble & De-Tamping (Opt-in)
   headingFilter?: number;      // 0.0 - 1.0 (笔向向量惯性滤波, e.g. 0.85)
-  resampleStep?: number;       // 0.5 - 5.0 px (等距降噪重采样步长, e.g. 2.2)
+  resampleStep?: number;       // 0.5 - 5.0 px (采样最小间距, e.g. 2.2)
   railTension?: number;        // 0.0 - 1.0 (导轨趋势张力引力, e.g. 0.70)
   widthViscosity?: number;     // 0.0 - 1.0 (粗细粘滞阻尼, e.g. 0.75)
   lateralDrag?: number;        // 0.0 - 1.0 (侧向摩擦阻尼, e.g. 0.65)

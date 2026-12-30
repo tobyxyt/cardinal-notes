@@ -21,6 +21,9 @@ const paths = {
   folder: 'M2.5 5h6l2 2h7v9h-15z',
   rename: 'm4 13-1 4 4-1L16 7l-3-3z M11 6l3 3',
   trash: 'M3 6h14 M7 6V3h6v3 M5 6l1 11h8l1-11 M8 9v5 M12 9v5',
+  copy: 'M7 7h10v10H7z M13 7V3H3v10h4',
+  cut: 'M6 17a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z M14 17a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z M7.8 12.7 15 3 M12.2 12.7 5 3',
+  paste: 'M7 4H4v14h12V4h-3 M7 2.5h6v3H7z M7 10h6 M7 13.5h4',
 } as const
 
 export default function WorkspaceIcon({ name }: { name: keyof typeof paths }) {
