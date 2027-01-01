@@ -6,7 +6,7 @@ import Foundation
 public final class CardinalLAN: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "CardinalLAN"
     public let jsName = "CardinalLAN"
-    public let pluginMethods = [CAPPluginMethod(name: "post", returnType: CAPPluginReturnPromise)]
+    public let pluginMethods: [CAPPluginMethod] = [CAPPluginMethod(name: "post", returnType: CAPPluginReturnPromise)]
 
     @objc func post(_ call: CAPPluginCall) {
         guard let address = call.getString("address"),
