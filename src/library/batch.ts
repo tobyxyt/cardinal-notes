@@ -1,11 +1,11 @@
 import { datasetKey } from '../dataset'
-import { CARD_LIST_KEY, loadCards, saveCards, type Card, type CardListState } from '../cards/cardStorage'
+import { CARD_LIST_KEY, loadCards, makeCard, saveCards, type Card, type CardListState } from '../cards/cardStorage'
 import { deleteCanvas, readCanvas, writeCanvas } from '../cards/canvasPersistence'
-import { linkOf, type Connection } from '../cards/links'
+import { linkOf } from '../cards/links'
 import { readSettledReferences } from '../cards/pdfReferenceIndex'
 import { changePdfs, listPdfs, readPdf, renamePdf, type PdfFile } from '../pdf/pdfStorage'
 import { pruneDocuments, updateWorkspaces } from '../workspace/workspaceStorage'
-import { LIBRARY_KEY, nameFolder, readLibrary, validateLibrary, type LibraryData } from './libraryStorage'
+import { LIBRARY_KEY, moveCard, nameFolder, readLibrary, validateLibrary, type LibraryData } from './libraryStorage'
 import { catalog, key, normalized, type Entry } from './resources'
 
 type PdfCopy = { file: PdfFile; blob: Blob }
@@ -50,6 +50,27 @@ async function duplicateCanvas(source: Card, destination: Card, ids: Map<string,
     else if (link) link.pdfId = ids.get('pdf:' + link.pdfId) ?? link.pdfId
   }
   await writeCanvas(destination.persistenceKey, canvas)
+}
+
+export function createLibraryCard(folder: string | null, name?: string) {
+  return navigator.locks.request(CARD_LIST_KEY, () => navigator.locks.request(LIBRARY_KEY, async () => {
+    const data = readLibrary()
+    const cards = loadCards()
+    const index = catalog(data, cards.items, await listPdfs())
+    const parent = folder && index.folders.has(folder) ? folder : null
+    const names = new Set(index.group(parent).map(item => normalized(item.title)))
+    const card = makeCard(cards.items)
+    if (name !== undefined) {
+      card.title = name.trim()
+      if (!card.title) throw new Error('请输入 Card 名称。')
+      if (names.has(normalized(card.title))) throw new Error('此目录已有同名资源。')
+    } else {
+      card.title = uniqueName({ kind: 'card', ...card, parent }, names)
+    }
+    const next = parent ? moveCard(data, card.id, parent) : data
+    await publish(next, { ...cards, items: [...cards.items, card] }, [], [])
+    return { card, data: next }
+  }))
 }
 
 export function renameResource(item: Entry, value: string) {
@@ -111,12 +132,7 @@ export function copyResources(keys: string[], target: string | null) {
           if (parent) (next.cardPlacements ??= []).push({ cardId: id, folderId: parent })
         }
       }
-      const connections: Connection[] = [...(cards.connections ?? [])]
-      for (const [a,b] of cards.connections ?? []) {
-        const left = ids.get('card:' + a), right = ids.get('card:' + b)
-        if (left || right) connections.push([left ?? a, right ?? b])
-      }
-      await publish(next, { ...cards, items: [...cards.items, ...copies], connections }, [], pdfs)
+      await publish(next, { ...cards, items: [...cards.items, ...copies] }, [], pdfs)
       return next
     } catch (cause) {
       await Promise.allSettled(copies.map(card => deleteCanvas(card.persistenceKey)))

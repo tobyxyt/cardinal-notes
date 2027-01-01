@@ -5,7 +5,7 @@ import type { PdfLink, PdfRegion, PdfRegionReference } from '../pdf/pdfRegion'
 export type LinkTarget = { kind: 'card'; cardId: string } | PdfLink
 export type LinkData = TextData & { link: LinkTarget }
 export type Connection = [string, string]
-export type References = { pdf: PdfRegionReference[]; pairs: Connection[] }
+export type References = { pdf: PdfRegionReference[] }
 export type Source = PdfRegion | LinkTarget
 export type PickPdf = (mode: 'insert' | 'link' | 'page', objectId?: string) => void
 
@@ -38,14 +38,4 @@ export function normalizeLink(object: NoteObject): NoteObject {
   if (data.link === undefined) return object
   const { link, ...rest } = data
   return { ...object, data: rest }
-}
-
-export function connectedIds(pairs: Connection[], current: string) {
-  const ids = new Set<string>()
-  for (const [a,b] of pairs) {
-    if (a === current) ids.add(b)
-    if (b === current) ids.add(a)
-  }
-  ids.delete(current)
-  return ids
 }

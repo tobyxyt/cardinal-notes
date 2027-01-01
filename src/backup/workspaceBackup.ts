@@ -11,10 +11,10 @@ import { matchesLiveCanvas, readCanvas, deleteCanvas, parseCanvas, writeCanvas, 
 
 import { LIBRARY_KEY, libraryKey, readLibrary, validateLibrary, type LibraryData } from '../library/libraryStorage'
 
-import { pruneDocuments, readWorkspaces, validateWorkspaces, WORKSPACES_KEY, type WorkspaceData } from '../workspace/workspaceStorage'
+import { documentIds, pruneDocuments, readWorkspaces, validateWorkspaces, WORKSPACES_KEY, type WorkspaceData } from '../workspace/workspaceStorage'
 
 const FORMAT = 'cardinal-notes-backup'
-const VERSION = 4
+const VERSION = 5
 const LIMIT = 512 * 1024 * 1024
 const JSON_LIMIT = 32 * 1024 * 1024
 const MAX_ENTRIES = 10_000
@@ -47,7 +47,7 @@ function check(condition: unknown, message: string): asserts condition {
 function checkManifest(value: unknown): Manifest {
   const manifest = value as Manifest | null
   check(manifest?.format === FORMAT, '这不是 Cardinal Notes 备份。')
-  check(manifest.version === VERSION, '备份格式版本不兼容。')
+  check(manifest.version === VERSION || manifest.version === 4, '备份格式版本不兼容。')
   check(Array.isArray(manifest.cards) && Array.isArray(manifest.pdfs), '备份缺少 Card 或 PDF 清单。')
 
   const cards = new Set<string>()
@@ -79,7 +79,7 @@ function checkManifest(value: unknown): Manifest {
   const library = validateLibrary(manifest.library, pdfIds, cards)
   const workspaces = validateWorkspaces(manifest.workspaces)
   for (const session of workspaces.items) {
-    check(session.card.ids.every((id) => cards.has(id)) && session.pdf.ids.every((id) => pdfIds.has(id)),
+    check(documentIds(session, 'card').every((id) => cards.has(id)) && documentIds(session, 'pdf').every((id) => pdfIds.has(id)),
       '工作区引用的文档不在备份清单中。')
   }
   return { ...manifest, library, workspaces }
@@ -117,7 +117,7 @@ function verifyCanvas(canvas: CanvasData, title: string, pages: Map<string, numb
   }
 }
 
-export async function exportWorkspace(live: LiveCanvas | null) {
+export async function exportWorkspace(canvases: LiveCanvas[]) {
   const state = loadCards()
   const pdfs = await listPdfs()
   const workspaces = await navigator.locks.request(WORKSPACES_KEY, () => pruneDocuments(
@@ -168,19 +168,20 @@ export async function exportWorkspace(live: LiveCanvas | null) {
       pages.set(file.id, await verifyPdf(file, blob))
       await addBlob(pdfPath(file.id), blob)
     }
-    let checkedLive = live === null
+    const remaining = new Map(canvases.map(canvas => [canvas.persistenceKey, canvas]))
     for (const [index, card] of state.items.entries()) {
       const data = await readCanvas(card.persistenceKey)
-      if (live && card.persistenceKey === live.persistenceKey) {
+      const live = remaining.get(card.persistenceKey)
+      if (live) {
         check(matchesLiveCanvas(data, live), '当前画布的最新修改尚未写入磁盘，导出已停止。')
-        checkedLive = true
+        remaining.delete(card.persistenceKey)
       }
       if (!data) continue
       verifyCanvas(data, card.title, pages)
       manifest.cards[index].canvas = true
       await addJson(cardPath(card.id), data)
     }
-    check(checkedLive, '当前 Card 已经改变，请重新导出。')
+    check(!remaining.size, '当前 Card 已经改变，请重新导出。')
     checkManifest(manifest)
     await addJson(MANIFEST, manifest)
   } catch (error) {

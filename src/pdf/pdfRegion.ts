@@ -12,7 +12,7 @@ export type PdfLink =
   | { kind: 'page'; pdfId: string; pageNumber: number }
   | { kind: 'position'; pdfId: string; pageNumber: number; x: number; y: number }
 export type PdfDestination = PdfRegion | PdfLink
-export type PdfRegionMode = 'create' | 'insert' | 'edit' | 'link' | 'page'
+export type PdfRegionMode = 'insert' | 'edit' | 'link' | 'page'
 
 export function regionSize(region: PdfRegion) {
   const width = region.xMax - region.xMin

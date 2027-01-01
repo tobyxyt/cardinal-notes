@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { unitsToMm, unitsToPt, mmToUnits, ptToUnits, clamp } from '../editor/paper'
 import type { NoteEditor } from '../editor'
 import type { Presets } from '../editor/toolPreferences'
 import { colors } from './StyleControls'
@@ -7,9 +8,13 @@ type Value = string | number
 type Edit = { index: number; value: Value }
 type Drag = { index: number; x: number; y: number; timer: number; ready: boolean; to: number }
 
-export default function PenPresets({ editor, presets, text }: { editor: NoteEditor; presets: Presets; text: boolean }) {
+export default function PenPresets({ editor, presets, text, marker }: { marker: boolean; editor: NoteEditor; presets: Presets; text: boolean }) {
   const sizeLabel = text ? '字号' : '粗细'
-  const min = text ? 8 : .5, max = text ? 80 : 20, step = text ? 1 : .1
+  // Marker tools store a quarter of the nominal rendered width.
+  const multiplier = marker ? 4 : 1
+  const display = (size: number) => +(text ? unitsToPt(size) : unitsToMm(size * multiplier)).toFixed(2)
+  const unit = text ? 'pt' : 'mm'
+  const min = display(text ? 8 : .5), max = display(text ? 80 : 20), step = text ? .5 : .01
   const [edit, setEdit] = useState<Edit>()
   const panel = useRef<HTMLDivElement>(null)
   const editing = !!edit
@@ -40,7 +45,10 @@ export default function PenPresets({ editor, presets, text }: { editor: NoteEdit
       const [colors, color] = update(presets.colors, value)
       editor.setPresets({ ...presets, colors, color })
     } else {
-      const [sizes, size] = update(presets.sizes, value)
+      const stored = presets.sizes[index]
+      const raw = stored !== undefined && display(stored) === value ? stored :
+        text ? ptToUnits(value) : clamp(mmToUnits(value) / multiplier, .5, 20)
+      const [sizes, size] = update(presets.sizes, raw)
       editor.setPresets({ ...presets, sizes, size })
     }
     setEdit(undefined)
@@ -49,13 +57,14 @@ export default function PenPresets({ editor, presets, text }: { editor: NoteEdit
   const color = typeof edit?.value === 'string'
   const list: Value[] = color ? presets.colors : presets.sizes
   const adding = edit?.index === list.length
-  const duplicate = edit && list.some((v, i) => v === edit.value && i !== edit.index)
+  const duplicate = edit && list.some((v, i) => (typeof v === 'string' ? v : display(v)) === edit.value && i !== edit.index)
   const invalid = edit && typeof edit.value === 'number' && !(edit.value >= min && edit.value <= max)
   return <>
     <Strip items={presets.colors} current={presets.color} label="颜色" edit={setEdit}
       select={value => editor.setBrush({ color: value })}
       reorder={colors => editor.setPresets({ ...presets, colors })} />
-    <Strip items={presets.sizes} current={presets.size} label={sizeLabel} edit={setEdit}
+    <Strip items={presets.sizes} current={presets.size} label={sizeLabel} unit={unit} display={display}
+      edit={item => setEdit(item && { ...item, value: display(Number(item.value)) })}
       select={value => editor.setBrush({ size: value })}
       reorder={sizes => editor.setPresets({ ...presets, sizes })} />
     {edit && <div ref={panel} className="card-tool-bar card-settings preset-panel" role="group" aria-label="编辑预设">
@@ -66,7 +75,7 @@ export default function PenPresets({ editor, presets, text }: { editor: NoteEdit
         <input aria-label={sizeLabel} type="range" min={min} max={max} step={step} value={edit.value || min}
           onChange={e => setEdit({ ...edit, value: e.target.valueAsNumber })} />
         <input aria-label={sizeLabel + '数值'} type="number" min={min} max={max} step={step} inputMode="decimal"
-          value={Number.isNaN(edit.value) ? '' : edit.value} onChange={e => setEdit({ ...edit, value: e.target.valueAsNumber })} />
+          value={Number.isNaN(edit.value) ? '' : edit.value} onChange={e => setEdit({ ...edit, value: e.target.valueAsNumber })} />{unit}
       </>}
       {!adding && <button disabled={list.length === 1} onClick={() => save(true)}>删除</button>}
       <button onClick={() => setEdit(undefined)}>取消</button>
@@ -77,7 +86,8 @@ export default function PenPresets({ editor, presets, text }: { editor: NoteEdit
   </>
 }
 
-function Strip<T extends Value>({ items, current, label, edit, select, reorder }: {
+function Strip<T extends Value>({ items, current, label, edit, select, reorder, display = n => n, unit }: {
+  display?: (value: number) => number; unit?: string
   items: T[]; current: T; label: string; edit: (edit?: Edit) => void; select: (v: T) => void; reorder: (items: T[]) => void
 }) {
   const drag = useRef<Drag | null>(null)
@@ -99,7 +109,7 @@ function Strip<T extends Value>({ items, current, label, edit, select, reorder }
   return <div className="preset-strip" role="group" aria-label={label + '预设'}>
     <div className="card-option card-colors preset-list" data-font={label === '字号' || undefined}>
       {items.map((value, index) => {
-        const name = typeof value === 'string' ? colors.find(c => c[1] === value)?.[0] ?? value : label + ' ' + value
+        const name = typeof value === 'string' ? colors.find(c => c[1] === value)?.[0] ?? value : label + ' ' + display(value) + ' ' + unit
         const size = typeof value === 'number' ? Math.min(20, value * 1.6 + 2) : 0
         return <button key={value} aria-label={name} title={name + ' · 再次点击编辑，长按拖动排序'}
           aria-pressed={current === value} data-drop={over === index || undefined}
@@ -156,7 +166,7 @@ function Strip<T extends Value>({ items, current, label, edit, select, reorder }
             else { edit(); select(value) }
           }}>
           {typeof value === 'string' ? <span style={{ background: value }} /> :
-            label === '字号' ? value : <i style={{ width: size, height: size }} />}
+            label === '字号' ? display(value) : <i style={{ width: size, height: size }} />}
         </button>
       })}
     </div>

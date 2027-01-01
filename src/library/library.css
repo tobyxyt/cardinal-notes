@@ -147,7 +147,7 @@
 .library-choices { max-height: 45vh; overflow-y: auto; margin-bottom: 14px; }
 .library-choices button { padding-inline: 8px; }
 .library-choices button:hover:enabled { background: var(--hover); }
-.library-page .resource-open[draggable=true] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.library-page .resource-open[draggable] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: pan-y; }
 .library-page .resource-open[aria-pressed=true] { touch-action: none; }
 .library-page .resource-row:has(> [aria-pressed=true]) {
   outline: 2px solid #8679bc;
@@ -155,6 +155,13 @@
   background: var(--selected);
   --tile: #e5e0f6;
 }
+.resource-drag-preview {
+  position: fixed; top: 0; left: 0; z-index: 99; pointer-events: none;
+  padding: 8px 14px; border-radius: 10px; background: var(--accent); color: white;
+  box-shadow: 0 4px 14px #24273538; max-width: min(260px, 72vw);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.library-page .resource-open[data-moving],
 .library-page .resource-open[data-cut] { opacity: .48; }
 .library-page [data-over] {
   outline: 2px dashed var(--focus);

@@ -1,23 +1,8 @@
 import { useEffect, useRef, type CSSProperties, type PointerEvent, type ReactNode } from 'react'
 import WorkspaceIcon from './WorkspaceIcon'
 
-export type WorkspaceMode = 'pdf' | 'split' | 'card'
-export type Layout = { mode: WorkspaceMode; pdfWidth: number }
-
-const LAYOUT_KEY = 'cardinal-notes:workspace-layout'
 const SNAP = 15
 const MIN_PANE_PIXELS = 244
-
-export function loadLayout(): Layout {
-  try {
-    const value = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? 'null') as Layout | null
-    if (value && ['pdf', 'split', 'card'].includes(value.mode) &&
-        Number.isFinite(value.pdfWidth) && value.pdfWidth >= SNAP && value.pdfWidth <= 100 - SNAP) return value
-  } catch {
-    // An unavailable preference does not prevent opening the workspace.
-  }
-  return { mode: 'split', pdfWidth: 50 }
-}
 
 type Drag = {
   pointerId: number
@@ -32,29 +17,13 @@ function splitRatio(percent: number, available: number) {
   return Math.max(minimum, Math.min(100 - minimum, percent))
 }
 
-export default function WorkspaceLayout({
-  layout, onChange, pdf, card, overlay,
-}: {
-  layout: Layout
-  onChange: (layout: Layout) => void
-  pdf: ReactNode
-  card: ReactNode
-  overlay: ReactNode
-}) {
-  return <SplitPane dataMode={layout.mode} left={pdf} right={card} overlay={overlay} ids={['pdf-pane', 'card-pane']} labels={['PDF', 'Card']}
-    mode={layout.mode === 'pdf' ? 'left' : layout.mode === 'card' ? 'right' : 'split'} width={layout.pdfWidth}
-    onChange={(mode, pdfWidth) => onChange({ mode: mode === 'left' ? 'pdf' : mode === 'right' ? 'card' : 'split', pdfWidth })} />
-}
-
 export type SplitMode = 'left' | 'right' | 'split'
 
-export function SplitPane({ left, right, overlay, ids, labels, mode, width, onChange, dataMode = mode }: {
+export function SplitPane({ left, right, ids, labels, mode, width, onChange }: {
   left: ReactNode
   right: ReactNode
-  overlay?: ReactNode
   ids: [string, string]
   labels: [string, string]
-  dataMode?: string
   mode: SplitMode
   width: number
   onChange: (mode: SplitMode, width: number) => void
@@ -160,7 +129,7 @@ export function SplitPane({ left, right, overlay, ids, labels, mode, width, onCh
   const style = { '--split-ratio': width / 100 } as CSSProperties
 
   return (
-    <div className="split-workspace" data-mode={dataMode} data-visible={mode} ref={surface} style={style}>
+    <div className="split-workspace" data-mode={mode} data-visible={mode} ref={surface} style={style}>
       <div className={'workspace-pane pane-left ' + ids[0]} id={ids[0]} inert={mode === 'right'}>{left}</div>
       <div className={'workspace-pane pane-right ' + ids[1]} id={ids[1]} inert={mode === 'left'}>{right}</div>
       <div
@@ -199,7 +168,6 @@ export function SplitPane({ left, right, overlay, ids, labels, mode, width, onCh
           }
         }}
       />
-      {overlay}
       {mode !== 'split' && (
         <button
           type="button"

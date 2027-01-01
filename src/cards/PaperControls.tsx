@@ -1,25 +1,68 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
 import type { NoteEditor, Paper } from '../editor'
-import { backgrounds, type PaperBackground } from '../editor/document'
-import { clamp, resize, type Edge } from '../editor/paper'
+import { backgrounds, defaultSpacing, type PaperBackground, type Pattern } from '../editor/document'
+import { clamp, mmToUnits, patternGeometry, resize, unitsToMm, type Edge } from '../editor/paper'
+import { PaperScale, usePaperScale } from './PaperScale'
 import WorkspaceIcon from '../WorkspaceIcon'
+
+// Paper presets use CSS pixels (96 per inch), independent of screen density.
+const mm = (value: number) => Math.round(mmToUnits(value))
+const formats = [
+  { name: '默认', width: 900, height: 1100 },
+  { name: 'A3', width: mm(297), height: mm(420) },
+  { name: 'A4', width: mm(210), height: mm(297) },
+  { name: 'A5', width: mm(148), height: mm(210) },
+  { name: 'B5', width: mm(176), height: mm(250) },
+  { name: 'Letter', width: 816, height: 1056 },
+]
 
 const names = { blank: '空白', grid: '网格', lines: '横线', dots: '点阵' }
 const sides = { left: '左', top: '上', right: '右', bottom: '下' }
 const edges = Object.keys(sides) as Edge[]
 
 function paperStyle(background: PaperBackground, unit: number) {
-  const color = '#8989b042'
+  const color = '#8989b023'
   const line = (angle: number) => `linear-gradient(${angle}deg, ${color} 1px, transparent 1px)`
   const patterns = {
     blank: 'none', grid: line(90) + ',' + line(180), lines: line(180),
-    dots: 'radial-gradient(circle at center, #8888ad99 1px, transparent 1.35px)',
+    dots: 'radial-gradient(circle at center, #8888ad50 1px, transparent 1.35px)',
   }
   return { backgroundImage: patterns[background], backgroundSize: unit + 'px ' + unit + 'px' }
 }
 
+function PatternSpacing({ kind, editor, paper }: { kind: Pattern; editor: NoteEditor; paper: Paper }) {
+  const value = paper.spacingMm?.[kind] ?? defaultSpacing[kind]
+  function apply(next: number) {
+    if (!Number.isFinite(next)) return
+    const mm = clamp(Math.round(next * 100) / 100, 1, 100)
+    if (mm !== value) editor.setPaperSize({ ...paper, spacingMm: { ...paper.spacingMm, [kind]: mm } })
+  }
+  return <div className="pattern-spacing">
+    <strong>{names[kind]}间距</strong>
+    <button aria-label="减小间距" disabled={value <= 1} onClick={() => apply(value - 0.5)}>−</button>
+    <input key={value} aria-label={names[kind] + '间距'} type="number" inputMode="decimal" min="1" max="100"
+      defaultValue={value} step="0.01" onKeyDown={event => {
+        if (event.key === 'Escape') event.currentTarget.value = String(value)
+        if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur()
+      }} onBlur={event => {
+        apply(event.currentTarget.valueAsNumber)
+        event.currentTarget.value = String(value)
+      }} />
+    mm
+    <button aria-label="增大间距" disabled={value >= 100} onClick={() => apply(value + 0.5)}>+</button>
+  </div>
+}
+
 export default function PaperControls({ editor }: { editor: NoteEditor }) {
   const { paper, snapping, preferences, tool, viewport: { x, y, zoom }, objectCount } = useSyncExternalStore(editor.subscribe, editor.getSnapshot)
+  const scale = usePaperScale()
+  const [tooSmall, setTooSmall] = useState(false)
+  const landscape = paper.width > paper.height
+  const format = formats.find(f => f.width === Math.min(paper.width, paper.height) &&
+    f.height === Math.max(paper.width, paper.height))
+  function applySize(width: number, height: number) {
+    setTooSmall(!editor.applyPaperSize(width, height))
+  }
   const [preview, setPreview] = useState<Paper>()
   const [snapTab,setSnapTab] = useState(false)
   const [open, setOpen] = useState(false)
@@ -31,10 +74,20 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
     const dock = parent.querySelector<HTMLElement>('.card-tool-dock')
     const position = () => {
       if (!dock || !menu.current) return
-      const gap = menu.current.offsetWidth + 16
-      const bars = Array.from(dock.children) as HTMLElement[]
-      const offset = bars.reduce((margin,bar) => dock.offsetLeft+bar.offsetLeft < gap
-        ? Math.max(margin,dock.offsetHeight-bar.offsetTop+6) : margin,0)
+      const gap = menu.current.offsetLeft + menu.current.offsetWidth + 6
+      // Only visible bars intersecting the button should lift it off the bottom.
+      const bars = Array.from(dock.querySelectorAll<HTMLElement>(':scope > .card-tool-bar'))
+      let offset = 0
+      for (const bar of bars.reverse()) {
+        const bottom = dock.offsetHeight - bar.offsetTop - bar.offsetHeight
+        const overlap = gap - dock.offsetLeft - bar.offsetLeft
+        const collides = bar.offsetHeight && overlap > 0 && bottom < offset + menu.current.offsetHeight + 10
+        // At iPad split widths a few pixels of spare space on the right can
+        // keep both buttons on the bottom row without wrapping the tools.
+        const shift = collides && bar.offsetLeft + bar.offsetWidth + overlap <= dock.clientWidth
+        bar.style.transform = shift ? 'translateX(' + overlap + 'px)' : ''
+        if (collides && !shift) offset = Math.max(offset, bottom + bar.offsetHeight + 2)
+      }
       menu.current.style.marginBottom = offset+'px'
       menu.current.style.setProperty('--menu-height',Math.max(100,parent.clientHeight-offset-86)+'px')
     }
@@ -49,9 +102,10 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
     return () => { observer.disconnect(); dockObserver.disconnect() }
   }, [editor])
   useLayoutEffect(() => {
-    if (!open) return
+    if (!open) { setTooSmall(false); return }
     const dismiss = (event: Event) => {
       if (menu.current?.contains(event.target as Node)) return
+      menu.current?.querySelector<HTMLInputElement>('.pattern-spacing input:focus')?.blur()
       setOpen(false)
       if (event.target instanceof Element && event.target.closest('.card-surface')?.parentElement === menu.current?.parentElement) {
         event.preventDefault()
@@ -90,6 +144,7 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
 
   const sheet = preview ?? paper
   const background = sheet.background ?? 'blank'
+  const { step: interval, offset: origin } = patternGeometry(sheet)
   const left = sheet.x * zoom + x, top = sheet.y * zoom + y
   const width = sheet.width * zoom, height = sheet.height * zoom
   const pattern = useRef<HTMLCanvasElement>(null)
@@ -105,15 +160,16 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
     ctx.clearRect(0, 0, size.width, size.height)
     // Project from the same document origin as ink. CSS repeated gradients
     // can round a fractional repeat interval on every cell.
-    let step = 24 * zoom
-    while (step < 8) step *= 2
+    let step = interval * zoom
+    const threshold = Math.min(8, interval * 0.6)
+    while (step < threshold) step *= 2
     const x0 = Math.max(0, left), y0 = Math.max(0, top)
     const x1 = Math.min(size.width, left + width), y1 = Math.min(size.height, top + height)
     if (x1 <= x0 || y1 <= y0) return
     // At low zoom fade alternate rows and columns before doubling the
     // spacing. Keep the surviving dots at their original document positions.
-    const offset = background === 'dots' ? 12 * zoom : 0
-    const fade = Math.min(1, (step - 8) / 4)
+    const offset = origin * zoom
+    const fade = Math.min(1, (step / threshold - 1) * 2)
     const firstX = Math.floor((x0 - x - offset) / step)
     const firstY = Math.floor((y0 - y - offset) / step)
     const lastX = Math.ceil((x1 - x - offset) / step)
@@ -123,7 +179,7 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
     ctx.rect(x0, y0, x1 - x0, y1 - y0)
     ctx.clip()
     if (background === 'dots') {
-      ctx.fillStyle = '#8888ad99'
+      ctx.fillStyle = '#8888ad50'
       for (let pass = 0; pass <= (fade < 1 ? 1 : 0); pass++) {
         ctx.globalAlpha = pass ? fade : 1
         ctx.beginPath()
@@ -139,7 +195,7 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
         ctx.fill()
       }
     } else {
-      ctx.fillStyle = '#8989b042'
+      ctx.fillStyle = '#8989b023'
       for (let j = firstY; j <= lastY; j++) {
         ctx.globalAlpha = j % 2 ? fade : 1
         ctx.fillRect(x0, y + j * step - .5, x1 - x0, 1)
@@ -152,7 +208,7 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
       }
     }
     ctx.restore()
-  }, [background, size, x, y, zoom, left, top, width, height])
+  }, [background, interval, origin, size, x, y, zoom, left, top, width, height])
   const midX = clamp((Math.max(0, left) + Math.min(size.width, left + width)) / 2, 30, size.width - 30)
   const midY = clamp((Math.max(0, top) + Math.min(size.height, top + height)) / 2, 70, size.height - 155)
   const positions = {
@@ -165,7 +221,7 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
     {edges.map(side => {
       const [cx, cy] = positions[side]
       return <button key={side} className="paper-handle" aria-label={'向' + sides[side] + '扩展纸张'}
-        title="点击扩展 300，拖动调整边界" style={{ left: cx, top: cy, cursor: side === 'top' || side === 'bottom' ? 'ns-resize' : 'ew-resize' }}
+        title="点击扩展约 79.4 mm，拖动调整边界" style={{ left: cx, top: cy, cursor: side === 'top' || side === 'bottom' ? 'ns-resize' : 'ew-resize' }}
         onPointerDown={event => {
           if (event.button !== 0 || !event.isPrimary || drag.current) return
           event.currentTarget.setPointerCapture(event.pointerId)
@@ -177,10 +233,11 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
         <WorkspaceIcon name="plus" />
       </button>
     })}
-    {preview && <output className="paper-dimensions">{Math.round(sheet.width)} × {Math.round(sheet.height)}</output>}
+    {preview && <output className="paper-dimensions">{+unitsToMm(sheet.width).toFixed(1)} × {+unitsToMm(sheet.height).toFixed(1)} mm</output>}
     <div className="card-zoom">
       <button className="tool-button" aria-label="缩小画布" onClick={() => editor.zoomBy(0.8)}><WorkspaceIcon name="minus" /></button>
-      <button className="text-button" title="实际大小" onClick={() => editor.zoomBy(1 / zoom)}>{Math.round(zoom * 100)}%</button>
+      <button className="text-button" title={scale.mode === 'unknown' ? '100%（请在画布设置中校准屏幕）' : '实际大小'}
+        onClick={() => editor.zoomBy(scale.factor / zoom)}>{Math.max(1, Math.round(zoom / scale.factor * 100))}%</button>
       <button className="tool-button" aria-label="放大画布" onClick={() => editor.zoomBy(1.25)}><WorkspaceIcon name="plus" /></button>
     </div>
     <div className="card-zoom canvas-settings" ref={menu}>
@@ -196,11 +253,27 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
           <button aria-pressed={snapTab} onClick={() => setSnapTab(true)}>吸附</button>
         </div>
         {!snapTab ? <>
-        <div><strong>纸张背景</strong><span>{Math.round(paper.width)} × {Math.round(paper.height)}</span></div>
+        <div><strong>纸张大小</strong><span>{Math.round(unitsToMm(paper.width))} × {Math.round(unitsToMm(paper.height))} mm</span></div>
+        <div className="paper-format">
+          <select aria-label="纸张大小" value={format?.name ?? ''} onChange={event => {
+            const next = formats.find(f => f.name === event.target.value)
+            if (next) applySize(landscape ? next.height : next.width, landscape ? next.width : next.height)
+          }}>
+            {!format && <option value="" disabled>自定义</option>}
+            {formats.map(f => <option key={f.name}>{f.name}</option>)}
+          </select>
+          <button disabled={paper.width === paper.height} onClick={() => applySize(paper.height, paper.width)}>
+            {landscape ? '转为纵向' : '转为横向'}
+          </button>
+        </div>
+        {tooSmall && <small role="status">现有内容超出所选尺寸，纸张未更改。</small>}
+        <PaperScale mode={scale.mode} apply={factor => { editor.zoomBy(factor / zoom); setOpen(false) }} />
+        <strong>纸张背景</strong>
         <div>{backgrounds.map(kind => <button key={kind} aria-pressed={kind === background}
           onClick={() => editor.setPaperSize({ ...paper, background: kind })}>
           <span style={paperStyle(kind, 10)} />{names[kind]}
         </button>)}</div>
+        {background !== 'blank' && <PatternSpacing key={background} kind={background} editor={editor} paper={paper} />}
         <div>
           <button onClick={() => { editor.fitPaper(); setOpen(false) }}>适应画布</button>
           <button disabled={!objectCount} onClick={() => { editor.fitPaper(true); setOpen(false) }}>适应内容</button>
@@ -218,7 +291,7 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
           </label>
           <fieldset disabled={!snapping.enabled}>
             <legend>吸附目标</legend>
-            {([['vertex','顶点'],['middle','边中点'],['center','中心点'],['grid','网格']] as const).map(([key,title]) =>
+            {([['vertex','顶点'],['middle','边中点'],['center','中心点']] as const).map(([key,title]) =>
               <label key={key}><input type="checkbox" checked={snapping[key]}
                 onChange={e => editor.setSnapping({ [key]:e.target.checked })} />{title}</label>)}
             <label className="snap-distance">吸附距离

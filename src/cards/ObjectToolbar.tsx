@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { NoteEditor, NoteObject, ObjectData } from '../editor'
 import { bakeSize, setAngles, triangleAngles, reshape, vertices, type LineData, equalSides, isGeometry, limitRadius, rounded, shapes, type Paint, type ShapeData } from '../editor/geometry'
-import { clamp } from '../editor/paper'
-import type { PdfRegion } from '../pdf/pdfRegion'
+import { clamp, unitsToPt } from '../editor/paper'
+import { regionSize, type PdfRegion } from '../pdf/pdfRegion'
 import WorkspaceIcon from '../WorkspaceIcon'
 import { isText } from '../editor/objects'
 import { linkOf, type LinkTarget } from './links'
@@ -73,6 +73,7 @@ function Properties({ object, editor, open, adjust, follow, editLink }: Props & 
     </button>
   }
   const region = regionIn(object)
+  const size = region ? regionSize(region) : type === 'image' ? { width: Number(data.width), height: Number(data.height) } : null
   const link = linkOf(object)
   const shape = shapes.includes(type)
   const line = type === 'line'
@@ -126,8 +127,8 @@ function Properties({ object, editor, open, adjust, follow, editLink }: Props & 
       {icon('文字样式','M2 6V3H13V6M7.5 3V17M4 17H11M12 11V9H18V11M15 9V17')}
       {panel === '文字样式' && <div className="object-panel">
       <div className="font-presets" role="group" aria-label="常用字号">{textPresets.sizes.map(fontSize =>
-        <button key={fontSize} aria-pressed={fontSize === data.fontSize} onClick={() => patch({ fontSize })}>{fontSize}</button>)}</div>
-      <Numeric name="字号" value={Number(data.fontSize)} min={8} max={256} change={fontSize => patch({ fontSize })} />
+        <button key={fontSize} aria-pressed={fontSize === data.fontSize} onClick={() => patch({ fontSize })}>{unitsToPt(fontSize)}</button>)} pt</div>
+      <Numeric name="字号" suffix="pt" value={Number(data.fontSize)} min={8} max={256} change={fontSize => patch({ fontSize })} />
       <Numeric name="文本宽度" label="宽" min={12} value={Number(data.width ?? editor.textWidth(id))}
         change={width => patch({ width })} />
       <select aria-label="对齐" value={String(data.align ?? 'left')} onChange={event => {
@@ -144,6 +145,12 @@ function Properties({ object, editor, open, adjust, follow, editLink }: Props & 
     </>}
     {!shape && !text && !line && icon('缩放设置','M3 8V3H8M12 17H17V12M3 3L17 17')}
     {panel === '缩放设置' && <div className="object-panel">
+      {size && (['width', 'height'] as const).map(axis => {
+        const length = size[axis] * Math.abs(axis === 'width' ? transform.scaleX : transform.scaleY)
+        return <Numeric key={axis} name={axis === 'width' ? '宽' : '高'} min={length * .01 / percent}
+          max={length * 10000 / percent} value={length}
+          change={v => editor.transformSelection('scale', Math.min(10000, percent * v / length))} />
+      })}
       <Numeric name="元素缩放" label="缩放" suffix="%" min={.01} value={percent} change={v => editor.transformSelection('scale', v)} />
       <button className="tool-button" title="恢复缩放" aria-label="恢复缩放" onClick={() => editor.transformSelection('scale')}>↺</button>
     </div>}

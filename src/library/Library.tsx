@@ -1,3 +1,4 @@
+import { nativeIos } from '../platform'
 import { useEffect, useRef, useState } from 'react'
 import { SplitPane, type SplitMode } from '../WorkspaceLayout'
 import Thumbnail from './Thumbnail'
@@ -7,7 +8,7 @@ import type { Card } from '../cards/cardStorage'
 import type { PdfRegionReference } from '../pdf/pdfRegion'
 import type { PdfFile } from '../pdf/pdfStorage'
 import {
-  EMPTY_LIBRARY, LIBRARY_KEY, folderContains, moveCard, nameFolder, readLibrary,
+  EMPTY_LIBRARY, LIBRARY_KEY, folderContains, nameFolder, readLibrary,
   updateLibrary, type Folder, type LibraryData,
 } from './libraryStorage'
 import { catalog, key, type Entry } from './resources'
@@ -16,7 +17,7 @@ import { useSelection } from './useSelection'
 import './library.css'
 
 export type LibraryDocument = { kind: 'pdf' | 'card'; id: string }
-type NameForm = { item?: Entry; parentId: string | null; name: string }
+type NameForm = { createCard?: boolean; item?: Entry; parentId: string | null; name: string }
 
 type Preferences = { mode: SplitMode; width: number; grid: boolean; folder: string | null }
 const preferenceKey = datasetKey('library-view')
@@ -40,7 +41,7 @@ export default function Library({
   importDisabled: boolean
   importStatus: string
   pdfErrors: string
-  onCreateCard: () => Promise<Card>
+  onCreateCard: (folder: string | null, name: string) => Promise<{ data: LibraryData }>
   onImport: (folder: string | null) => void
   onOpenDocument: (document: LibraryDocument) => void
   onDelete: (keys: string[]) => void
@@ -189,19 +190,6 @@ export default function Library({
     if (view.mode !== 'split') selection.focus(view.mode === 'left' ? 'tree' : 'folder')
   }, [view.mode])
 
-  async function addCard() {
-    setWriting(true)
-    try {
-      const card = await onCreateCard()
-      if (current && !await change(data => moveCard(data, card.id, current))) {
-        setError('Card 已创建在根目录，无法移入目标文件夹。')
-      }
-      setSearch('')
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '无法创建 Card。')
-    } finally { setWriting(false) }
-  }
-
   function icon(item: Entry) {
     return item.kind === 'pdf'
       ? <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
@@ -294,6 +282,7 @@ export default function Library({
   </section>
 
   return <main ref={selection.surface} className="library-page" data-multi={batch || undefined} aria-label="Library">
+    <div className="resource-drag-preview" ref={selection.preview} aria-hidden="true" hidden />
     <div className="library-toolbar">
       <div className="layout-switch">
         {(['left','right'] as const).map(side => <button key={side} className="layout-option"
@@ -308,7 +297,7 @@ export default function Library({
       {!batch && <>
         <button className="text-button" disabled={disabled} onClick={() => setForm({ parentId: current, name: '' })}>
           <WorkspaceIcon name="folder" />新建文件夹</button>
-        <button className="text-button" disabled={disabled} onClick={() => void addCard()}><WorkspaceIcon name="plus" />新建 Card</button>
+        <button className="text-button" disabled={disabled} onClick={() => setForm({ createCard: true, parentId: current, name: '' })}><WorkspaceIcon name="plus" />新建 Card</button>
         <button className="text-button primary-tool" disabled={disabled} onClick={() => onImport(current)}>
           <WorkspaceIcon name="import" />导入 PDF</button>
       </>}
@@ -333,7 +322,7 @@ export default function Library({
     {importStatus && <p role="status">{importStatus}</p>}
     {form && <form className="library-form" onSubmit={async event => {
       event.preventDefault()
-      if (!form.item) {
+      if (!form.item && !form.createCard) {
         if (await change(data => nameFolder(data, form.name, form.parentId))) {
           browse(form.parentId)
           setForm(null)
@@ -343,16 +332,21 @@ export default function Library({
       setWriting(true)
       setError('')
       try {
-        setData(await onRename(form.item, form.name))
+        if (form.item) setData(await onRename(form.item, form.name))
+        else {
+          const result = await onCreateCard(form.parentId, form.name)
+          setData(result.data)
+          browse(form.parentId)
+        }
         setForm(null)
         setSearch('')
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : '无法重命名。')
       } finally { setWriting(false) }
     }}>
-      {form.item ? '重命名' : '新建文件夹'}
-      <input key={form.item ? key(form.item) : 'new'} required autoFocus
-        aria-label={!form.item || form.item.kind === 'folder' ? '文件夹名称' : '资源名称'}
+      {form.item ? '重命名' : form.createCard ? '新建 Card' : '新建文件夹'}
+      <input key={form.item ? key(form.item) : form.createCard ? 'card' : 'folder'} required autoFocus={!nativeIos}
+        aria-label={form.createCard ? 'Card 名称' : !form.item || form.item.kind === 'folder' ? '文件夹名称' : '资源名称'}
         onFocus={event => event.currentTarget.select()} onKeyDown={event => { if (event.key === 'Escape') setForm(null) }}
         value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} />
       <button className="text-button primary-tool" disabled={disabled}>保存</button>

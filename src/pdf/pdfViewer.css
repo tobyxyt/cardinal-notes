@@ -1,3 +1,10 @@
+/* At physical size keep the page geometry independent of PDF.js bitmap
+   allocation rounding, including when high-DPI canvas limits are active. */
+.pdf-reader[data-actual-size] .pdfViewer .page {
+  --scale-round-x: 0.01px !important;
+  --scale-round-y: 0.01px !important;
+}
+
 .pdf-reader:has(> .pdf-viewer-tools) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

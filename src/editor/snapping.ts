@@ -4,7 +4,7 @@ import type { Viewport } from './input.js'
 
 export const snapDefaults = {
   enabled: true, connected: false, vertex: true, center: true, middle: true,
-  grid: false, angle: true, distance: 8, rotation: true, edge: true, step: 45,
+  angle: true, distance: 8, rotation: true, edge: true, step: 45,
   align: true, geometry: true, display: 'always' as 'always' | 'near' | 'hidden',
 }
 export type SnapSettings = typeof snapDefaults
@@ -12,6 +12,7 @@ const storageKey = 'cardinal:snapping'
 export function readSnapping(): SnapSettings {
   try {
     const saved = { ...snapDefaults,...JSON.parse(localStorage.getItem(storageKey) ?? '{}') }
+    delete saved.grid // Ignore legacy grid preferences.
     if (Object.entries(snapDefaults).every(([key,v]) => typeof saved[key] === typeof v)
       && ['always','near','hidden'].includes(saved.display) && [15,30,45,90].includes(saved.step)
       && saved.distance >= 4 && saved.distance <= 16) return saved
@@ -116,11 +117,7 @@ export function snapGesture(objects: readonly NoteObject[], bounds: Bounds, pref
     }
     let point = p
     let direction: number | undefined
-    if (prefs.grid) {
-      const grid = { x: Math.round(p.x/24)*24, y: Math.round(p.y/24)*24 }
-      if (distance(p,grid) <= radius) point = grid
-    }
-    if (origin && prefs.angle && point === p) {
+    if (origin && prefs.angle) {
       const angle = Math.atan2(p.y-origin.y, p.x-origin.x)
       const step = Math.PI* prefs.step/180
       const snapped = Math.round(angle/step)*step

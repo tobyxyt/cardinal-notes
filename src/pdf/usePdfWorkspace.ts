@@ -1,15 +1,12 @@
 import { updateLibrary, movePdf } from '../library/libraryStorage'
 import { useEffect, useState } from 'react'
 import type { PdfDestination } from './pdfRegion'
-import type { Tabs } from '../workspace/workspaceStorage'
 import { listPdfs, readPdf, type PdfFile } from './pdfStorage'
 
 export const PDFS_IMPORTED = 'cardinal-notes:pdfs-imported'
 
 export function usePdfWorkspace(
-  tabs: Tabs,
   onOpen: (id: string) => void,
-  onClose: (id: string) => void,
   sourceRequest: PdfDestination | null,
   onCancelSourceRequest: () => void,
   onImportingChange: (importing: boolean) => void,
@@ -90,17 +87,7 @@ export function usePdfWorkspace(
     setSourceError('')
   }
 
-  function selectPdf(id: string) {
-    clearSourceRequest()
-    onOpen(id)
-  }
-
-  function closePdf(id: string) {
-    if (id === tabs.activeId) clearSourceRequest()
-    onClose(id)
-  }
-
-  async function importFiles(selected: File[], openAfterImport: boolean, folderId?: string | null) {
+  async function importFiles(selected: File[], openAfterImport: ((id: string) => void) | null, folderId?: string | null) {
     if (!selected.length) return
     setImporting(true)
     onImportingChange(true)
@@ -133,7 +120,7 @@ export function usePdfWorkspace(
       }
     }
     if (lastImportedId) {
-      if (openAfterImport) selectPdf(lastImportedId)
+      openAfterImport?.(lastImportedId)
       // An import can finish after switching views and returning to the library.
       window.dispatchEvent(new Event(PDFS_IMPORTED))
     }
@@ -143,14 +130,10 @@ export function usePdfWorkspace(
     onImportingChange(false)
   }
 
-  const filesById = new Map(files.map((file) => [file.id, file]))
-  const openFiles = tabs.ids.flatMap((id) => filesById.get(id) ?? [])
-  const activeId = filesById.has(tabs.activeId) ? tabs.activeId : ''
   return {
-    files, filesReady, openFiles, activeId, loading, importing, notice, errors, sourceError,
-    destination: destination === sourceRequest && destination?.pdfId === activeId ? destination : null,
-    selectPdf, closePdf, importFiles,
+    files, filesReady, loading, importing, notice, errors, sourceError,
+    destination: destination === sourceRequest ? destination : null,
+    clearSourceRequest, importFiles,
+    dismiss() { setNotice(''); setErrors(''); clearSourceRequest() },
   }
 }
-
-export type PdfWorkspaceState = ReturnType<typeof usePdfWorkspace>

@@ -11,7 +11,19 @@ export interface Transform extends Point {
 }
 export const backgrounds = ['blank', 'grid', 'lines', 'dots'] as const
 export type PaperBackground = typeof backgrounds[number]
-export interface Paper extends Point { width: number; height: number; background?: PaperBackground }
+export const defaultSpacing = { grid: 5, lines: 6.35, dots: 6.35 }
+export type Pattern = keyof typeof defaultSpacing
+export interface Paper extends Point {
+  width: number
+  height: number
+  background?: PaperBackground
+  spacingMm?: Partial<Record<Pattern, number>>
+}
+
+export function sameSpacing(a: Paper, b: Paper) {
+  return (Object.keys(defaultSpacing) as Pattern[]).every(kind =>
+    (a.spacingMm?.[kind] ?? defaultSpacing[kind]) === (b.spacingMm?.[kind] ?? defaultSpacing[kind]))
+}
 export interface NoteObject<D extends ObjectData = ObjectData> {
   id: string
   type: string
@@ -41,6 +53,8 @@ export function isJson(value: unknown, depth = 0): value is Json {
 export function validPaper(value: unknown): value is Paper {
   return record(value) && number(value.x) && number(value.y) && positive(value.width) && positive(value.height)
     && (value.background === undefined || backgrounds.some(item => item === value.background))
+    && (value.spacingMm === undefined || (record(value.spacingMm) && Object.entries(value.spacingMm).every(
+      ([key, mm]) => Object.hasOwn(defaultSpacing, key) && number(mm) && mm >= 1 && mm <= 100)))
     && value.width >= 64 && value.height >= 64
 }
 
@@ -77,7 +91,8 @@ export function parseDocument(source: string | NoteDocument): NoteDocument {
     const original = { scaleX: base.scaleX, scaleY: base.scaleY, rotation: base.rotation }
     return { id, type, original, transform: { x, y, scaleX, scaleY, rotation, skewX, skewY }, data: structuredClone(data) }
   })
-  return { version: 1, paper: { x: paper.x, y: paper.y, width: paper.width, height: paper.height, background: paper.background ?? 'blank' }, objects }
+  return { version: 1, paper: { x: paper.x, y: paper.y, width: paper.width, height: paper.height,
+    background: paper.background ?? 'blank', ...(paper.spacingMm && { spacingMm: { ...paper.spacingMm } }) }, objects }
 }
 
 export const emptyDocument = (): NoteDocument => ({ version: 1, paper: { x: 0, y: 0, width: 900, height: 1100, background: 'blank' }, objects: [] })

@@ -7,30 +7,32 @@ export function useResourceMenu(disabled: boolean) {
   const [menu, setMenu] = useState<Anchor | null>(null)
   const timer = useRef(0)
   const start = useRef<{ x: number; y: number } | null>(null)
-  const held = useRef(false)
-  const touchTarget = useRef<HTMLElement | null>(null)
+  const blockClick = useRef(false)
 
   function cancel() {
     window.clearTimeout(timer.current)
     start.current = null
   }
   useEffect(() => {
-    // A held finger opens the menu before release. Do not synthesize a click
-    // at that point, which may now be over a menu action.
-    function release(event: TouchEvent) {
-      if (held.current && event.cancelable && touchTarget.current?.contains(event.target as Node)) event.preventDefault()
-      touchTarget.current = null
-      held.current = false
+    // WebKit can synthesize a click on the item or on the newly opened menu.
+    function reset() { blockClick.current = false }
+    function block(event: Event) {
+      if (!blockClick.current || (event instanceof MouseEvent && !event.detail)) return
+      if (event.cancelable) event.preventDefault()
+      if (event.type === 'click') event.stopImmediatePropagation()
     }
-    document.addEventListener('touchend', release, { passive: false, capture: true })
+    document.addEventListener('pointerdown', reset, true)
+    document.addEventListener('click', block, true)
+    document.addEventListener('touchend', block, { passive: false, capture: true })
     return () => {
       cancel()
-      document.removeEventListener('touchend', release, true)
+      document.removeEventListener('pointerdown', reset, true)
+      document.removeEventListener('click', block, true)
+      document.removeEventListener('touchend', block, true)
     }
   }, [])
 
   function show(item: Entry | null, trigger: HTMLElement, x?: number, y?: number) {
-    cancel()
     if (disabled) return
     const rect = trigger.getBoundingClientRect()
     setMenu({ item, directory: trigger.dataset.destination || null, trigger, x: x ?? rect.left, y: y ?? rect.bottom + 3 })
@@ -41,41 +43,34 @@ export function useResourceMenu(disabled: boolean) {
       onContextMenu(event: MouseEvent<HTMLElement>) {
         event.preventDefault()
         event.stopPropagation()
-        if (held.current) return
-        if (start.current) held.current = true
+        if (start.current || blockClick.current) return
         const keyboard = !event.clientX && !event.clientY
         show(item, event.currentTarget, keyboard ? undefined : event.clientX, keyboard ? undefined : event.clientY)
       },
       onPointerDownCapture(event: PointerEvent<HTMLElement>) {
         if (!item && event.target instanceof Element && event.target.closest('.resource-row')) return
         cancel()
-        held.current = false
         if (disabled || event.pointerType === 'mouse' || !event.isPrimary) return
         const { clientX: x, clientY: y, currentTarget: target } = event
-        touchTarget.current = target
         start.current = { x, y }
         timer.current = window.setTimeout(() => {
-          held.current = true
+          blockClick.current = true
           show(item, target, x, y)
         }, 500)
       },
       onPointerMoveCapture(event: PointerEvent) {
         const point = start.current
-        if (point && Math.hypot(event.clientX - point.x, event.clientY - point.y) >= 8) cancel()
-        if (held.current) event.stopPropagation()
+        if (point && Math.hypot(event.clientX - point.x, event.clientY - point.y) >= 8) {
+          cancel()
+          blockClick.current = true
+          setMenu(null)
+        }
       },
       onPointerUpCapture: cancel,
       onPointerCancelCapture: cancel,
       onDragStartCapture(event: React.DragEvent) {
-        cancel()
-        if (held.current) event.preventDefault()
-      },
-      onClickCapture(event: MouseEvent) {
-        if (held.current && event.detail) {
-          event.preventDefault()
-          event.stopPropagation()
-          held.current = false
-        }
+        if (start.current || blockClick.current) event.preventDefault()
+        else setMenu(null)
       },
     }
   }
@@ -105,8 +100,15 @@ export function ResourceMenu({ anchor, close, children }: {
     }
   }, [anchor])
 
-  return <div ref={ref} className="resource-menu" role="menu" aria-label="资源操作" popover="auto"
-    onToggle={event => { if (event.newState === 'closed') close() }}
+  useEffect(() => {
+    function outside(event: Event) {
+      if (!ref.current?.contains(event.target as Node)) close()
+    }
+    document.addEventListener('pointerdown', outside, true)
+    return () => document.removeEventListener('pointerdown', outside, true)
+  }, [close])
+
+  return <div ref={ref} className="resource-menu" role="menu" aria-label="资源操作" popover="manual"
     onKeyDown={event => {
       if (event.key === 'Escape' || event.key === 'Tab') {
         event.stopPropagation()

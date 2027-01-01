@@ -1,7 +1,10 @@
 import { useEffect, useEffectEvent, useRef, useState, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { usePaperScale } from '../cards/PaperScale'
+import { ptToUnits, unitsToMm } from '../editor/paper'
+import { regionSize } from './pdfRegion'
 import { attachPdfZoom } from './pdfPinch'
-import { READING_CHECKPOINT, type PdfView } from '../workspace/workspaceStorage'
+import { FLUSH_VIEWS, checkpointView, type PdfView } from '../workspace/workspaceStorage'
 import WorkspaceIcon from '../WorkspaceIcon'
 import { AnnotationEditorType, AnnotationMode } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { EventBus, LinkTarget, PDFFindController, PDFLinkService, PDFViewer, type PDFPageView } from 'pdfjs-dist/legacy/web/pdf_viewer.mjs'
@@ -24,9 +27,8 @@ type PdfViewerReaderProps = {
   onReadingChange: (pdfId: string, view: PdfView) => void
   editingRegion: PdfRegion | null
   selectionMode: PdfRegionMode | null
-  onStartSelection: () => void
   onCancelSelection: () => void
-  onConfirmRegion: (region: PdfRegion) => void
+  onConfirmRegion: (region: PdfRegion, create: boolean, originalScale?: number) => void
   onConfirmLink: (link: PdfLink) => void
   references: PdfRegionReference[]
   destination: PdfDestination | null
@@ -42,11 +44,13 @@ function tapAction(event: PointerEvent<HTMLButtonElement>, action: () => void) {
 }
 
 export default function PdfViewerReader({
-  id, workspaceId, initialView, onReadingChange, selectionMode, editingRegion, onStartSelection, onCancelSelection, onConfirmRegion, onConfirmLink, references, destination, onOpenCard,
+  id, workspaceId, initialView, onReadingChange, selectionMode, editingRegion, onCancelSelection, onConfirmRegion, onConfirmLink, references, destination, onOpenCard,
 }: PdfViewerReaderProps) {
   const container = useRef<HTMLDivElement>(null)
   const viewerRef = useRef<PDFViewer | null>(null)
   const [pageNumber, setPageNumber] = useState(1)
+  const display = usePaperScale()
+  const [originalSize, setOriginalSize] = useState(false)
   const [scale, setScale] = useState<number | null>(null)
   const [session, setSession] = useState<PdfViewerSession | null>(null)
   const ready = session !== null
@@ -86,6 +90,7 @@ export default function PdfViewerReader({
     let latest: PdfView | undefined
     let saveTimer: number | undefined
     function flushView() {
+      if (saveTimer === undefined) return
       window.clearTimeout(saveTimer)
       saveTimer = undefined
       if (latest) onReadingChange(id, latest)
@@ -98,11 +103,10 @@ export default function PdfViewerReader({
     }
     function checkpoint() {
       if (!latest) return
-      try {
-        sessionStorage.setItem(READING_CHECKPOINT, JSON.stringify({ workspaceId, pdfId: id, view: latest }))
-      } catch { /* the regular workspace save still applies */ }
+      checkpointView({ workspaceId, pdfId: id, view: latest })
       flushView()
     }
+    window.addEventListener(FLUSH_VIEWS, flushView, { signal })
     window.addEventListener('pagehide', checkpoint, { signal })
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') checkpoint()
@@ -257,22 +261,30 @@ export default function PdfViewerReader({
 
   const { region, outline } = usePdfRegionSelection(id, drawing, container, viewerRef, editingRegion, ready)
 
-  function confirm(region: PdfRegion) {
+  // PDF.js applies 96/72 and UserUnit to its viewport. Selection coordinates
+  // are raw PDF user units, so apply both once when placing the crop.
+  const sourceScale = region ? ptToUnits(viewerRef.current?.getPageView(region.pageNumber - 1)?.pdfPage?.userUnit ?? 1) : 1
+  const sourceSize = region && regionSize(region)
+  function confirm(region: PdfRegion, create = false) {
     // A touch release can be followed by a synthesized click.
     if (confirmedRegion.current === region) return
     confirmedRegion.current = region
-    onConfirmRegion(region)
+    onConfirmRegion(region, create, originalSize && selectionMode === 'insert' ? sourceScale : undefined)
   }
 
   return (
-    <div className="pdf-reader">
+    <div className="pdf-reader" data-actual-size={scale !== null && Math.abs(scale - display.factor) < 1e-6 || undefined}>
       <div className="pdf-tools">
         <div className="zoom-tools" role="group" aria-label="页面缩放">
           <button type="button" className="tool-button" aria-label="缩小" title="缩小"
             disabled={!ready} onClick={() => viewerRef.current?.decreaseScale()}>
             <WorkspaceIcon name="minus" />
           </button>
-          <span className="zoom-value" aria-label="缩放比例">{scale === null ? '—' : `${Math.round(scale * 100)}%`}</span>
+          <button type="button" className="text-button zoom-value" aria-label="缩放比例" disabled={!ready}
+            title={display.mode === 'unknown' ? '100%（请在画布设置中校准屏幕）' : '实际大小'}
+            onClick={() => { if (viewerRef.current) viewerRef.current.currentScale = display.factor }}>
+            {scale === null ? '—' : Math.max(1, Math.round(scale / display.factor * 100)) + '%'}
+          </button>
           <button type="button" className="tool-button" aria-label="放大" title="放大"
             disabled={!ready} onClick={() => viewerRef.current?.increaseScale()}>
             <WorkspaceIcon name="plus" />
@@ -284,13 +296,13 @@ export default function PdfViewerReader({
             <WorkspaceIcon name="fit" />
           </button>
         </div>
-        <button type="button" className="tool-button selection-tool" aria-label="选区" title="选区"
-          disabled={!ready} aria-pressed={drawing !== null} onClick={onStartSelection}>
-          <WorkspaceIcon name="select" />
-          <span>选区</span>
-        </button>
         {selectionMode && (
           <div className="selection-actions">
+            {selectionMode === 'insert' && sourceSize && <label className="region-size">
+              <input type="checkbox" checked={originalSize} onChange={event => setOriginalSize(event.target.checked)} />
+              保持原始尺寸
+              <span>{+unitsToMm(sourceSize.width * sourceScale).toFixed(1)} × {+unitsToMm(sourceSize.height * sourceScale).toFixed(1)} mm</span>
+            </label>}
             {pickingPage ? (
               <button type="button" className="text-button primary-tool" disabled={!ready}
                 onClick={() => onConfirmLink({ kind: 'page', pdfId: id, pageNumber: viewerRef.current!.currentPageNumber })}>链接第 {pageNumber} 页</button>
@@ -301,9 +313,10 @@ export default function PdfViewerReader({
                 onClick={() => confirm(region)}
                 onPointerUp={(event) => tapAction(event, () => confirm(region))}
               >
-                {selectionMode === 'create' ? '创建 Card' : selectionMode === 'edit' ? '确认修改' : '插入当前 Card'}
+                {selectionMode === 'edit' ? '确认修改' : '插入当前 Card'}
               </button>
             ) : <span role="status">{pickingPoint ? '点选 PDF 上的位置' : '在单页内拖动选区'}</span>}
+            {selectionMode === 'insert' && region && <button className="text-button" onClick={() => confirm(region, true)}>创建 Card</button>}
             <button
               type="button"
               className="text-button"

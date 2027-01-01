@@ -6,7 +6,7 @@ import { readReferences, REFERENCE_CHANGE, REFERENCE_INDEX_PREFIX, sourcesIn } f
 
 export function useCardPdfReferences(items: Card[], report: (references: References) => void) {
   const [byCard, setByCard] = useState(() => new Map<string, Source[]>())
-  const active = useRef<string | null>(null)
+  const active = useRef(new Set<string>())
   const channel = useRef<BroadcastChannel | null>(null)
   const enqueue = useRef<(key?: string) => void>(() => undefined)
 
@@ -25,17 +25,17 @@ export function useCardPdfReferences(items: Card[], report: (references: Referen
       for (const card of pending) {
         pending.delete(card)
         if (controller.signal.aborted) break
-        if (active.current === card.id) {
+        if (active.current.has(card.id)) {
           editingOrFailed.delete(card)
           continue
         }
         try {
           const result = await readReferences(card.persistenceKey, controller.signal)
-          if (controller.signal.aborted || !result || active.current === card.id) continue
+          if (controller.signal.aborted || !result || active.current.has(card.id)) continue
           if (result.editing) editingOrFailed.add(card)
           else editingOrFailed.delete(card)
           setByCard((current) => {
-            if (active.current === card.id ||
+            if (active.current.has(card.id) ||
                 JSON.stringify(current.get(card.id)) === JSON.stringify(result.sources)) return current
             return new Map(current).set(card.id, result.sources)
           })
@@ -44,7 +44,7 @@ export function useCardPdfReferences(items: Card[], report: (references: Referen
           if (!editingOrFailed.has(card)) console.error('Could not read Card references', error)
           editingOrFailed.add(card)
           setByCard((current) => {
-            if (active.current === card.id || !current.has(card.id)) return current
+            if (active.current.has(card.id) || !current.has(card.id)) return current
             const next = new Map(current)
             next.delete(card.id)
             return next
@@ -97,11 +97,10 @@ export function useCardPdfReferences(items: Card[], report: (references: Referen
   }, [items])
 
   const references = useMemo(() => {
-    const references: References = { pdf: [], pairs: [] }
+    const references: References = { pdf: [] }
     for (const { id, title } of items) {
       for (const source of byCard.get(id) ?? []) {
-        if ('cardId' in source) references.pairs.push([id, source.cardId])
-        else references.pdf.push({ cardId: id, cardTitle: title, region: source })
+        if (!('cardId' in source)) references.pdf.push({ cardId: id, cardTitle: title, region: source })
       }
     }
     return references
@@ -109,7 +108,7 @@ export function useCardPdfReferences(items: Card[], report: (references: Referen
   useEffect(() => report(references), [report, references])
 
   function watchReferences(cardId: string, editor: NoteEditor) {
-    active.current = cardId
+    active.current.add(cardId)
     const key = items.find(({ id }) => id === cardId)?.persistenceKey
     let revision = -1
     let previous = ''
@@ -128,10 +127,10 @@ export function useCardPdfReferences(items: Card[], report: (references: Referen
     const unlisten = editor.subscribe(publish)
     return () => {
       unlisten()
-      if (active.current === cardId) active.current = null
+      active.current.delete(cardId)
       if (key) enqueue.current(key)
     }
   }
 
-  return { watchReferences, automatic: references.pairs, hasUnknownReferences: items.some(({ id }) => !byCard.has(id)) }
+  return { watchReferences, hasUnknownReferences: items.some(({ id }) => !byCard.has(id)) }
 }

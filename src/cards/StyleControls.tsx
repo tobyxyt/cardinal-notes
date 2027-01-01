@@ -1,3 +1,4 @@
+import { unitsToMm, unitsToPt, ptToUnits, mmToUnits } from '../editor/paper'
 import { useState } from 'react'
 import type { ObjectData } from '../editor'
 import { ends, hasFill, hasStroke, patterns, type LineData, type Paint } from '../editor/geometry'
@@ -20,12 +21,14 @@ export function Palette({ color, change, values }: { color: string; change: (val
   </div>
 }
 
-export function Numeric({ name, label, value, min = 0, max = 10000, disabled, change, suffix = '' }: {
+export function Numeric({ name, label, value, min = 0, max = 10000, disabled, change, suffix = 'mm' }: {
   name: string; label?: string; disabled?: boolean; value: number; min?: number; max?: number; suffix?: string; change: (n: number) => void
 }) {
-  const display = +value.toFixed(2)
+  const toDisplay = suffix === 'mm' ? unitsToMm : suffix === 'pt' ? unitsToPt : (n: number) => n
+  const toDocument = suffix === 'mm' ? mmToUnits : suffix === 'pt' ? ptToUnits : (n: number) => n
+  const display = +toDisplay(value).toFixed(2)
   return <label className="card-number">{label ?? name}
-    <input disabled={disabled} key={display} type="number" step="any" min={min} max={max} defaultValue={display}
+    <input disabled={disabled} key={display} type="number" step="any" min={toDisplay(min)} max={toDisplay(max)} defaultValue={display}
       aria-label={name} inputMode="decimal" onKeyDown={event => {
         if (event.key === 'Escape') event.currentTarget.value = String(display)
         if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur()
@@ -34,7 +37,7 @@ export function Numeric({ name, label, value, min = 0, max = 10000, disabled, ch
         const field = event.currentTarget
         const n = field.valueAsNumber
         field.value = String(display)
-        if (Number.isFinite(n) && n !== display) change(Math.min(max, Math.max(min, n)))
+        if (Number.isFinite(n) && n !== display) change(Math.min(max, Math.max(min, toDocument(n))))
       }} />{suffix}
   </label>
 }

@@ -26,7 +26,7 @@ export default function WorkspaceMenu({ active, items, disabled, onSelect, onCle
             </button>
           ))}
         </div>
-        <button type="button" disabled={!active.pdf.ids.length && !active.card.ids.length}
+        <button type="button" disabled={!active.left.ids.length && !active.right.ids.length}
           onClick={() => { onClear(); menu.current?.hidePopover() }}>清空打开的标签</button>
       </div>
     </>

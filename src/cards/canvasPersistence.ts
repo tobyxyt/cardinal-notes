@@ -1,6 +1,6 @@
 import { normalizeLink } from './links'
 import type { NoteDocument, NoteEditor, NoteObject, Viewport } from '../editor'
-import { emptyDocument, parseDocument, History } from '../editor/document'
+import { emptyDocument, parseDocument, sameSpacing, History } from '../editor/document'
 
 export type CanvasData = { document: NoteDocument; viewport: Viewport }
 export type LiveCanvas = CanvasData & { persistenceKey: string }
@@ -152,7 +152,8 @@ export function matchesLiveCanvas(data: CanvasData | null, live: LiveCanvas) {
   return viewport.x === live.viewport.x && viewport.y === live.viewport.y && viewport.zoom === live.viewport.zoom &&
     document.version === live.document.version && document.paper.x === live.document.paper.x &&
     document.paper.y === live.document.paper.y && document.paper.background === live.document.paper.background && document.paper.width === live.document.paper.width &&
-    document.paper.height === live.document.paper.height && document.objects.length === live.document.objects.length &&
+    document.paper.height === live.document.paper.height && sameSpacing(document.paper, live.document.paper) &&
+    document.objects.length === live.document.objects.length &&
     document.objects.every((object, index) => {
       const expected = live.document.objects[index]
       return object.id === expected.id && object.type === expected.type &&

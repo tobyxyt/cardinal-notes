@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import type { CardWorkspaceActions } from './cards/CardWorkspace'
+import type { CardWorkspaceActions } from './cards/useCards'
 import { verifySavedCanvas, waitForCanvasSaves } from './cards/canvasPersistence'
 import BackupControls from './backup/BackupControls'
 import { ACTIVE_DATASET_KEY, readActiveDataset, WORKSPACE_LOCK, workspaceDataset } from './dataset'
@@ -60,9 +60,9 @@ export default function App() {
     setOperationError('')
     setBusy(true)
     try {
-      const live = cards.current?.captureCanvas()
+      const live = cards.current?.captureCanvases()
       if (live === undefined) throw new Error('当前画布还未准备好，请稍后重试。')
-      if (live) await verifySavedCanvas(live)
+      await Promise.all(live.map(verifySavedCanvas))
       const { deleteResources } = await import('./library/batch')
       flushSync(() => setPaused(true))
       await waitForCanvasSaves()
@@ -117,7 +117,7 @@ export default function App() {
         )}
         <BackupControls
           disabled={importingPdf}
-          captureCanvas={() => cards.current?.captureCanvas()}
+          captureCanvases={() => cards.current?.captureCanvases()}
           setBusy={setBusy}
           setPaused={setPaused}
         />
@@ -130,10 +130,11 @@ export default function App() {
       <div className="app-workspace" inert={busy}>
         {page === 'workspaces' && <Workspaces items={sessions.items} disabled={importingPdf}
           onSelect={selectWorkspace} onCreate={navigation.createWorkspace} onRename={navigation.renameWorkspace}
+          onCopy={navigation.copyWorkspace} onFolder={(id, folderId) => update(id, session => ({ ...session, folderId }))}
           onDelete={navigation.deleteWorkspace} />}
         {!paused && (
           <WorkspaceLease>
-            <Editor
+            <Editor key={active.id}
               cards={cards}
               onPdfImportingChange={setImportingPdf}
               sessions={sessions}

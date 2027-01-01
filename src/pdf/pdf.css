@@ -1,13 +1,8 @@
-.pdf-workspace,
 .pdf-reader {
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-}
-
-.pdf-workspace {
-  height: 100%;
 }
 
 .pdf-reader,
@@ -36,15 +31,15 @@
   gap: 3px;
 }
 
-.zoom-value {
+.region-size { display: inline-flex; gap: 5px; align-items: center; min-height: var(--tool-size); cursor: pointer; }
+.region-size input { width: 17px; height: 17px; margin: 0; accent-color: var(--focus); }
+.region-size span { font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.zoom-tools .zoom-value {
+  padding: 0 3px;
   min-width: 41px;
   text-align: center;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.selection-tool {
-  padding-inline: 8px;
 }
 
 .selection-actions {
@@ -62,38 +57,13 @@
   color: white;
 }
 
-.pdf-workspace > p {
+.document-pane > p {
   margin: 6px 8px;
   overflow-wrap: anywhere;
 }
 
-.pdf-empty {
-  flex: 1;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 7px;
-  padding: 16px;
-  background: #f4f4f8;
-  color: var(--ink);
-  text-align: center;
-}
-
-.pdf-empty-icon {
-  display: grid;
-  place-items: center;
-  width: 42px;
-  height: 42px;
-  margin-bottom: 3px;
-  border: 1px solid #e4dff2;
-  border-radius: 11px;
-  background: var(--selected);
-  color: var(--accent);
-}
-
 @container (max-width: 325px) {
   .pdf-tools { gap: 3px; padding-inline: 4px; }
-  .selection-tool > span { display: none; }
   .selection-actions { margin-inline-start: 0; }
 }
 

@@ -170,9 +170,6 @@ export function moveSnap(o: NoteObject, objects: readonly NoteObject[], bounds: 
       if (Math.abs(offset) <= radius) {
         result[axis] += offset
         guides.push({ at: { x:at,y:at }, angle:axis === 'x' ? 90 : 0 })
-      } else if (prefs.grid) {
-        const diff = Math.round(values[0]/24)*24-values[0]
-        if (Math.abs(diff) <= radius) result[axis] += diff
       }
     }
     show(guides)

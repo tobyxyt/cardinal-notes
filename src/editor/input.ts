@@ -10,6 +10,8 @@ export interface FingerDrag {
 
 interface InputTarget {
   tap(point: Point): void
+  cancelHold?(): void
+  hold?(point: Point): boolean
   fingerDrag(point: Point): FingerDrag | undefined
   preparePointer(point: Point, type: string): void
   hover(point?: Point): void
@@ -50,8 +52,13 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
   let touchRect: DOMRect | undefined
   let dragging = false
   let single = false
+  let holdTimer = 0
+  let held = false
   let fingerDrag: FingerDrag | undefined
   const finishDrag = (cancelled: boolean) => {
+    win.clearTimeout(holdTimer)
+    if (held) target.cancelHold?.()
+    held = false
     const drag = fingerDrag
     fingerDrag = undefined
     single = false
@@ -146,6 +153,10 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
       dragging = false
       single = true
       touchRect = host.getBoundingClientRect()
+      if (target.hold) holdTimer = win.setTimeout(() => {
+        const point = fingers.get(id)
+        if (single && !dragging && point) held = !!target.hold?.(point)
+      }, 500)
     } else {
       finishDrag(true)
     }
@@ -158,6 +169,8 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     const view = pendingView ?? target.getViewport()
     if (fingers.size === 1) {
       if (!dragging && distance(prior, point) < 6) return
+      win.clearTimeout(holdTimer)
+      if (held) { target.cancelHold?.(); held = false }
       if (single && !dragging) fingerDrag = target.fingerDrag({ x: prior.x, y: prior.y })
       dragging = true
       if (fingerDrag) fingerDrag.move(point)
@@ -184,7 +197,10 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     const point = fingers.get(id)
     if (!point) return
     fingers.delete(id)
-    if (single && !cancelled && !dragging) target.tap(point)
+    if (single && !cancelled && !dragging) {
+      if (held) held = false // Leave the menu open on release.
+      else target.tap(point)
+    }
     finishDrag(cancelled)
     pinch = undefined
     flushView()
@@ -407,15 +423,15 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
   }, capture)
   // Card switches leave focus on the tab. Keep shortcuts local to this
   // workspace and leave text fields and PDF selections to the browser.
-  const workspace = host.closest('.card-workspace')
+  const workspace = host.closest('.document-pane')
   const cardFocus = () => {
     const field = doc.activeElement
     return field === host || (field && workspace?.contains(field) &&
-      field.matches('.card-tabs button, .card-open-select, .card-editor button'))
+      field.matches('.pane-tabs button, .card-editor button'))
   }
   doc.addEventListener('keydown', event => {
     if (event.defaultPrevented || !cardFocus() || active || nativeId !== undefined || isEditingText(event)) return
-    if ((event.ctrlKey || event.metaKey) && ['x', 'z', 'y'].includes(event.key.toLowerCase())) target.key(event)
+    if ((event.ctrlKey || event.metaKey) && ['c', 'x', 'z', 'y'].includes(event.key.toLowerCase())) target.key(event)
   }, listen)
   for (const type of ['copy', 'cut', 'paste'] as const) {
     doc.addEventListener(type, event => {

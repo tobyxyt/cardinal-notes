@@ -1,3 +1,4 @@
+import { pasteTarget } from '../ipadFields'
 import PenPresets from './PenPresets'
 import { categories, type Category } from '../editor/toolPreferences'
 import type { Card } from './cardStorage'
@@ -67,20 +68,24 @@ function ToolOptions({ editor, state }: { editor: NoteEditor; state: Controls })
       }} />}
     {rounded(tool) && <Numeric name="圆角" value={Number(state.shapeStyle.radius ?? 0)}
       change={radius => editor.setShapeStyle({ radius })} />}
+    {tool === 'eraser' && <Numeric name="橡皮擦直径" label="直径" value={state.preferences.eraserDiameter}
+      min={.5} max={80} change={eraserDiameter => editor.setPreferences({ eraserDiameter })} />}
     {tool === 'eraser' && <div className="card-option card-segment">
       <button aria-pressed={!inkOnly} onClick={() => editor.setInkOnly(false)}>全部对象</button>
       <button aria-pressed={inkOnly} onClick={() => editor.setInkOnly(true)}>仅笔迹</button>
     </div>}
     {(pen || text || tool === 'highlighter') &&
-      <PenPresets key={tool} editor={editor} presets={state.preferences[tool]} text={text} />}
+      <PenPresets key={tool} marker={tool === 'highlighter'} editor={editor} presets={state.preferences[tool]} text={text} />}
   </div>
 }
 
-type ToolbarProps = { adjust: (id: string, region: PdfRegion) => void; editor: NoteEditor; open: (region: PdfRegion) => void; cards: Card[]; insert: PickPdf; follow: (link: LinkTarget) => void }
+type ToolbarProps = { canInsertPdf: boolean; adjust: (id: string, region: PdfRegion) => void; editor: NoteEditor; open: (region: PdfRegion) => void; cards: Card[]; insert: PickPdf; follow: (link: LinkTarget) => void }
 
-export default function CardToolbar({ editor, open, insert, adjust, cards, follow }: ToolbarProps) {
+export default function CardToolbar({ editor, open, canInsertPdf, insert, adjust, cards, follow }: ToolbarProps) {
   const state = useSyncExternalStore(editor.subscribe, editor.getControlsSnapshot)
   const touchRelease = useRef({ tool: '', time: -Infinity })
+  const imageInput = useRef<HTMLInputElement>(null)
+  const [inserting, setInserting] = useState(false)
   const [choosing, setChoosing] = useState(false)
   // Empty id inserts a standalone link. Otherwise edit the selected object.
   const [linkId, setLinkId] = useState<string | null>(null)
@@ -93,19 +98,22 @@ export default function CardToolbar({ editor, open, insert, adjust, cards, follo
   }
   const dock = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (!linking) return
+    if (!linking && !inserting) return
     const controller = new AbortController()
     const { signal } = controller
-    document.addEventListener('keydown', event => { if (event.key === 'Escape') setLinkId(null) }, { signal })
+    function close() { setLinkId(null); setInserting(false) }
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') close() }, { signal })
     document.addEventListener('pointerdown', event => {
-      if (!dock.current?.contains(event.target as Node)) setLinkId(null)
+      if (!dock.current?.contains(event.target as Node)) close()
+      else if (inserting && !(event.target as Element).closest('.insert-picker,[aria-label="插入"]')) setInserting(false)
     }, { signal })
     return () => controller.abort()
-  }, [linking])
+  }, [linking, inserting])
   const [last, setLast] = useState('rectangle')
   const active = shapes.includes(state.tool)
   const current = active ? state.tool : last
   function selectTool(tool: string) {
+    setInserting(false)
     setLinkId(null)
     if (tool === 'shapes') {
       editor.setTool(current)
@@ -121,6 +129,20 @@ export default function CardToolbar({ editor, open, insert, adjust, cards, follo
     {!!state.selection.length && <ObjectToolbar editor={editor} open={open} adjust={adjust} follow={follow}
       editLink={id => { setChoosing(false); setLinkId(id) }} />}
     <div ref={dock} className="card-tool-dock">
+      <input ref={imageInput} type="file" accept="image/*" hidden aria-label="选择图片"
+        onChange={event => {
+          const image = event.currentTarget.files?.[0]
+          event.currentTarget.value = ''
+          if (image) void editor.importImage(image)
+        }} />
+      {inserting && <div className="card-tool-bar insert-picker" role="group" aria-label="插入选项">
+        <button className="text-button" aria-label="添加 PDF 选区" disabled={!canInsertPdf}
+          title={canInsertPdf ? undefined : '请先打开 PDF'} onClick={() => { setInserting(false); insert('insert') }}>
+          添加 PDF 选区
+          {!canInsertPdf && <span>请先打开 PDF</span>}
+        </button>
+        <button className="text-button" onClick={() => { setInserting(false); imageInput.current?.click() }}>导入图片</button>
+      </div>}
       {linking && <div className="card-tool-bar card-settings link-picker" role="group" aria-label="链接目标">
         <select aria-label="链接到 Card" value={currentLink?.kind === 'card' ? currentLink.cardId : ''} disabled={!cards.length} onChange={event => {
           const card = cards.find(c => c.id === event.target.value)
@@ -140,7 +162,7 @@ export default function CardToolbar({ editor, open, insert, adjust, cards, follo
             strokeLinejoin="round" aria-hidden="true"><path d={icons[i]} /></svg>
         </button>)}
       </div>}
-      {!linking && !state.selection.length && <ToolOptions editor={editor} state={state} />}
+      {!inserting && !linking && !state.selection.length && <ToolOptions editor={editor} state={state} />}
       <div className="card-tool-bar card-main-tools" role="toolbar" aria-label="Card 工具">
         {tools.map(([tool, title, path]) => <button key={tool} title={title} aria-label={title} className="tool-button"
           aria-pressed={tool === 'shapes' ? active : state.tool === tool}
@@ -161,21 +183,22 @@ export default function CardToolbar({ editor, open, insert, adjust, cards, follo
           </svg>
         </button>)}
         <button className="tool-button" title="插入链接" aria-label="插入链接" aria-expanded={linkId === ''}
-          onClick={() => { setChoosing(false); setLinkId(linkId === '' ? null : '') }}>
+          onClick={() => { setInserting(false); setChoosing(false); setLinkId(linkId === '' ? null : '') }}>
           <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor"
             strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
             <path d="M8 6l3-3a4.25 4.25 0 0 1 6 6l-3 3M6 8l-3 3a4.25 4.25 0 0 0 6 6l3-3M7 13l6-6" />
           </svg>
         </button>
-        <button className="tool-button" title="插入 PDF 选区" aria-label="插入 PDF 选区"
-          onClick={() => { setLinkId(null); insert('insert') }}>
+        <button className="tool-button" title="插入" aria-label="插入" aria-expanded={inserting}
+          onClick={() => { setChoosing(false); setLinkId(null); setInserting(value => !value) }}>
           <WorkspaceIcon name="insert" />
         </button>
         <div className="card-history">
           <span className="card-divider" />
           <button className="tool-button" title="撤销" aria-label="撤销" disabled={!state.canUndo} onClick={() => editor.undo()}>↶</button>
           <button className="tool-button" title="重做" aria-label="重做" disabled={!state.canRedo} onClick={() => editor.redo()}>↷</button>
-          <button className="tool-button" title="粘贴 (Ctrl+V)" aria-label="粘贴" onClick={() => void editor.pasteFromClipboard()}>
+          <button className="tool-button" title="粘贴 (Ctrl+V)" aria-label="粘贴" data-paste="icon"
+            ref={pasteTarget(payload => void editor.pasteFromClipboard(undefined, payload))} onClick={() => void editor.pasteFromClipboard()}>
             <WorkspaceIcon name="paste" />
           </button>
         </div>

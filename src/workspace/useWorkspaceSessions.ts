@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  changeSession, GENERAL_WORKSPACE, readCheckpoint, readLegacyWorkspace, readWorkspaces, READING_CHECKPOINT, saveView, updateWorkspaces, WORKSPACES_KEY,
+  changeSession, GENERAL_WORKSPACE, readCheckpoints, readLegacyWorkspace, readWorkspaces, READING_CHECKPOINT, restoreViews, updateWorkspaces, WORKSPACES_KEY,
   type WorkspaceData, type WorkspaceSession,
 } from './workspaceStorage'
 
@@ -8,9 +8,8 @@ export function useWorkspaceSessions() {
   const [data, setData] = useState(() => {
     try {
       const stored = readWorkspaces()
-      const pending = readCheckpoint()
-      return pending ? changeSession(stored, pending.workspaceId, (session) =>
-        saveView(session, pending.pdfId, pending.view)) : stored
+      const pending = readCheckpoints()
+      return restoreViews(stored, pending)
     } catch {
       return readLegacyWorkspace()
     }
@@ -36,13 +35,12 @@ export function useWorkspaceSessions() {
     commit((current) => changeSession(current, id, change)), [commit])
 
   useEffect(() => {
-    const pending = readCheckpoint()
+    const pending = readCheckpoints()
     void commit((current) => {
       const initial = { ...current, activeId: GENERAL_WORKSPACE }
-      return pending ? changeSession(initial, pending.workspaceId, (session) =>
-        saveView(session, pending.pdfId, pending.view)) : initial
+      return restoreViews(initial, pending)
     }).then((saved) => {
-      if (saved && pending && readCheckpoint()?.view.at === pending.view.at) {
+      if (saved && pending.length && JSON.stringify(readCheckpoints()) === JSON.stringify(pending)) {
         try { sessionStorage.removeItem(READING_CHECKPOINT) } catch { /* optional checkpoint */ }
       }
     })

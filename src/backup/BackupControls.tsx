@@ -9,12 +9,12 @@ const RESTORED = 'cardinal-notes:restore-completed'
 
 type Props = {
   disabled: boolean
-  captureCanvas: () => LiveCanvas | null | undefined
+  captureCanvases: () => LiveCanvas[] | undefined
   setBusy: (busy: boolean) => void
   setPaused: (paused: boolean) => void
 }
 
-export default function BackupControls({ disabled, captureCanvas, setBusy, setPaused }: Props) {
+export default function BackupControls({ disabled, captureCanvases, setBusy, setPaused }: Props) {
   const input = useRef<HTMLInputElement>(null)
   const menu = useRef<HTMLDivElement>(null)
   const [progress, setProgress] = useState('')
@@ -42,9 +42,9 @@ export default function BackupControls({ disabled, captureCanvas, setBusy, setPa
         setMessage('已取消恢复。')
         return
       }
-      const live = captureCanvas()
+      const live = captureCanvases()
       if (live === undefined) throw new Error('当前画布还未准备好，请稍后重试。')
-      if (live) await verifySavedCanvas(live)
+      await Promise.all(live.map(verifySavedCanvas))
 
       flushSync(() => setPaused(true))
       await waitForCanvasSaves()

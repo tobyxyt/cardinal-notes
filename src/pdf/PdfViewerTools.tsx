@@ -1,3 +1,4 @@
+import { nativeIos } from '../platform'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { FindState } from 'pdfjs-dist/legacy/web/pdf_viewer.mjs'
 import WorkspaceIcon from '../WorkspaceIcon'
@@ -67,8 +68,6 @@ export default function PdfViewerTools({ session, selecting }: { session: PdfVie
             onBlur={() => setPageInput(null)} />
           <span aria-label={`共 ${pdf.numPages} 页`}>/ {pdf.numPages}</span>
         </form>
-        <button type="button" className="text-button" title="适应页面" disabled={selecting}
-          onClick={() => { viewer.currentScaleValue = 'page-fit' }}>适应页面</button>
         <button type="button" className="tool-button" aria-label="顺时针旋转" title="顺时针旋转" disabled={selecting}
           onClick={() => {
             const currentPage = viewer.currentPageNumber
@@ -99,7 +98,7 @@ export default function PdfViewerTools({ session, selecting }: { session: PdfVie
             find(query, 'again', true)
           }
         }}>
-          <input type="search" autoFocus aria-label="PDF 搜索内容" placeholder="查找文字" value={query}
+          <input type="search" autoFocus={!nativeIos} aria-label="PDF 搜索内容" placeholder="查找文字" value={query}
             onChange={(event) => {
               const value = event.currentTarget.value
               setQuery(value)

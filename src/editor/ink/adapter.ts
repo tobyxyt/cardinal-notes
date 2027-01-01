@@ -109,8 +109,7 @@ function paintMarker(c: CanvasRenderingContext2D, node: IUI, draw: (ctx: CanvasR
 export function paintPencil(node:IUI,data:StrokeData & {color:string;algorithm?:string}) {
   const replay=prepare(data,data.color)
   const {engine,up,o}=replay
-  // The live preview and saved samples stay untouched. Smooth once per
-  // mounted fountain stroke, never during a zoom or a tile repaint.
+  // Replay applies the same filter to the original samples once per mount.
   if (data.nib==='fountain') engine.smoothWidths(o.size)
   if (data.algorithm!==cardinalInkId) node.set(geometry(replay,data.zoom))
   // Leafer installs the world/DPR transform before __draw. Undo the zoom
@@ -128,10 +127,53 @@ export function paintPencil(node:IUI,data:StrokeData & {color:string;algorithm?:
   }
 }
 
+// Reuse a small pair of scratch surfaces across panes. A fast diagonal
+// jump or a very large nib stays on the direct path to bound frame time.
+let fine: CanvasRenderingContext2D | null | undefined
+let half: CanvasRenderingContext2D | null | undefined
+function scratch(edge: number) {
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = edge
+  return canvas.getContext('2d')
+}
+
+function refine(ctx: CanvasRenderingContext2D, bounds: [number, number, number, number],
+                draw: (c: CanvasRenderingContext2D) => void) {
+  const m = ctx.getTransform()
+  const [left, top, width, height] = bounds
+  const x = Math.max(0, Math.floor(left*m.a + m.e))
+  const y = Math.max(0, Math.floor(top*m.d + m.f))
+  const w = Math.min(ctx.canvas.width, Math.ceil((left+width)*m.a + m.e)) - x
+  const h = Math.min(ctx.canvas.height, Math.ceil((top+height)*m.d + m.f)) - y
+  if (w <= 0 || h <= 0) return
+  const edge = 256
+  if (w > edge || h > edge || w*h > 32768) return draw(ctx)
+  if (fine === undefined) fine = scratch(edge*4)
+  if (half === undefined) half = scratch(edge*2)
+  if (!fine || !half) return draw(ctx)
+  fine.resetTransform()
+  fine.clearRect(0, 0, w*4, h*4)
+  fine.setTransform(m.a*4, 0, 0, m.d*4, (m.e-x)*4, (m.f-y)*4)
+  draw(fine)
+  // Same two 2:1 passes as retained ink tiles. Never read pixels back.
+  half.clearRect(0, 0, w*2, h*2)
+  half.drawImage(fine.canvas, 0, 0, w*4, h*4, 0, 0, w*2, h*2)
+  ctx.save()
+  ctx.resetTransform()
+  ctx.drawImage(half.canvas, 0, 0, w*2, h*2, x, y, w, h)
+  ctx.restore()
+}
+
 // Reused, non-interactive preview. No React updates or path parsing per move.
 export class PencilLayer {
   private canvas?: HTMLCanvasElement
+  private tail?: HTMLCanvasElement
   private pending=false
+  private frame?: number
+  private stopRefining() {
+    if (this.frame !== undefined) cancelAnimationFrame(this.frame)
+    this.frame = undefined
+  }
   constructor(private host:HTMLElement){}
   start(start:PointerSample,style:InkStyle,view:Viewport) {
     const c=this.canvas ??= this.host.ownerDocument.createElement('canvas')
@@ -149,23 +191,53 @@ export class PencilLayer {
     this.clear()
     c.hidden=false
     context.setTransform(ratio,0,0,ratio,(start.x*zoom+view.x)*ratio,(start.y*zoom+view.y)*ratio)
+    // Separate the changing tip so correction never erases earlier crossings.
+    let tip: CanvasRenderingContext2D | undefined
+    if(o.penType==='fountain'){
+      const layer=this.tail ??= document.createElement('canvas')
+      if(!layer.parentElement) this.host.appendChild(layer)
+      layer.dataset.inkTip='true'
+      layer.style.cssText=c.style.cssText
+      layer.style.opacity='1'
+      if(layer.width!==w || layer.height!==h){layer.width=w;layer.height=h}
+      layer.hidden=false
+      tip=layer.getContext('2d')!
+      tip.resetTransform()
+      tip.clearRect(0,0,w,h)
+      tip.setTransform(context.getTransform())
+      c.style.opacity='1'
+    }
     let first=true
-    return {append(batch:PointerSample[]){
+    let end = 0, settled = 0
+    const render = (bounds: [number, number, number, number], draw: (ctx: CanvasRenderingContext2D) => void) =>
+      refine(context, bounds, draw)
+    const settle = () => {
+      this.frame = undefined
+      engine.settle(end, tip!, o, render)
+      settled = end
+    }
+    return {append: (batch:PointerSample[]) => {
       const points=batch.map(p=>raw(p,zoom))
-      if(first){engine.begin(points.shift()!,o,context);first=false}
-      if(points.length) engine.append(points,o,context)
+      if(first){engine.begin(points.shift()!,o,tip ? undefined : context);first=false}
+      if(points.length) engine.append(points,o,tip ? undefined : context)
+      if(tip) {
+        end = engine.preview(tip,o)
+        if (end > settled) this.frame ??= requestAnimationFrame(settle)
+      }
     }}
   }
-  finish(){this.pending=true}
+  finish(){this.stopRefining();this.pending=true}
   rendered=()=>{if(this.pending)this.clear()}
   clear(){
+    this.stopRefining()
     this.pending=false
     const c=this.canvas
     if(!c || c.hidden)return
     c.hidden=true
+    if(this.tail) this.tail.hidden=true
     const ctx=c.getContext('2d')!
     ctx.resetTransform()
     ctx.clearRect(0,0,c.width,c.height)
   }
-  destroy(){this.canvas?.remove()}
+  destroy(){this.stopRefining();this.canvas?.remove();this.tail?.remove()}
 }

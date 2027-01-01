@@ -1,3 +1,4 @@
+import { pasteBridge, type PastePayload } from '../ipadFields.js'
 import { number, record, validObject } from './document.js'
 import type { NoteObject, Point } from './document.js'
 
@@ -12,14 +13,21 @@ export type PastedImage = { url: string; width: number; height: number }
 const attribute = 'data-cardinal-notes'
 let latest: Clip | undefined
 let sequence = 0
+let nativeCopy: { token: string; clip: Clip } | undefined
 
 const escape = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
+// WebKit can strip custom HTML attributes. Keep a nonempty plain format for drawings.
+function plain(clip: Clip) {
+  return clip.text || 'Cardinal Notes · ' + clip.objects.length + ' 个对象'
+}
+
 function encodeClip(clip: Clip) {
+  const text = plain(clip)
   const payload = escape(JSON.stringify({ version: 1, objects: clip.objects, bounds: clip.bounds }))
   return {
-    'text/plain': clip.text,
-    'text/html': `<div ${attribute}="${payload}">${escape(clip.text).replace(/\n/g, '<br>')}</div>`,
+    'text/plain': text,
+    'text/html': `<div ${attribute}="${payload}">${escape(text).replace(/\n/g, '<br>')}</div>`,
   }
 }
 
@@ -42,7 +50,12 @@ function decodeClip(html: string): Clip | undefined {
 // rendered bitmap next to their text, so text with HTML but no <img> wins.
 function pick(html: string, text: string, image?: Blob): Pasted | undefined {
   const clip = decodeClip(html)
-  if (clip) return { clip }
+  if (clip) {
+    latest = clip
+    return { clip }
+  }
+  if (latest && !image && !html.includes(attribute) && text === plain(latest)) return { clip: latest }
+  if (image || text || html) latest = undefined
   if (image && !(text.trim() && html && !/<img[\s>]/i.test(html))) return { image }
   if (text.length) return { text }
   if (image) return { image }
@@ -50,7 +63,9 @@ function pick(html: string, text: string, image?: Blob): Pasted | undefined {
 
 export function readTransfer(data: DataTransfer) {
   const image = Array.from(data.files).find(file => file.type.startsWith('image/'))
-  return pick(data.getData('text/html'), data.getData('text/plain'), image)
+  const html = data.getData('text/html'), text = data.getData('text/plain')
+  if (!html && !text && !data.types.length && latest) return { clip: latest }
+  return pick(html, text, image)
 }
 
 export function writeTransfer(data: DataTransfer, clip: Clip) {
@@ -63,31 +78,58 @@ export function writeTransfer(data: DataTransfer, clip: Clip) {
 
 export async function writeClipboard(clip: Clip) {
   const request = ++sequence
-  const formats = encodeClip(clip)
-  try {
-    const item = new ClipboardItem(Object.fromEntries(Object.entries(formats).map(([type, value]) =>
-      [type, new Blob([value], { type })])))
-    await navigator.clipboard.write([item])
-  } catch (error) {
-    if (request === sequence) latest = clip
-    throw error
-  }
-  if (request !== sequence) return false
   latest = clip
-  return true
+  const formats = encodeClip(clip)
+  const bridge = pasteBridge()
+  if (bridge) {
+    const token = crypto.randomUUID()
+    const result = await bridge.postMessage({ token, text: formats['text/plain'], html: formats['text/html'] })
+    if (result !== token) throw new Error('Clipboard write failed')
+    if (request === sequence) nativeCopy = { token, clip }
+    return request === sequence
+  }
+  const item = new ClipboardItem(Object.fromEntries(Object.entries(formats).map(([type, value]) =>
+    [type, new Blob([value], { type })])))
+  await navigator.clipboard.write([item])
+  return request === sequence
+}
+
+export function nativePaste(payload: PastePayload): Pasted | undefined {
+  if (payload.token) return nativeCopy?.token === payload.token ? { clip: nativeCopy.clip } : undefined
+  // A changed system clipboard must not revive objects by matching plain text.
+  nativeCopy = undefined
+  latest = undefined
+  const { text = '', html = '', image } = payload
+  let blob: Blob | undefined
+  if (image) {
+    const raw = atob(image)
+    const bytes = new Uint8Array(raw.length)
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
+    const type = image.startsWith('iVBORw0KGgo') ? 'image/png' : image.startsWith('/9j/') ? 'image/jpeg' : ''
+    blob = new Blob([bytes], { type })
+  }
+  const picked = pick(html, text, blob)
+  if (picked || !html) return picked
+  const template = document.createElement('template')
+  template.innerHTML = html
+  const label = template.content.textContent
+  if (label) return { text: label }
 }
 
 export function localCopy() { return latest }
 
 export async function readClipboard(): Promise<Pasted | undefined> {
   let html = '', text = '', image: Blob | undefined
-  for (const item of await navigator.clipboard.read()) {
+  const items = await navigator.clipboard.read()
+  for (const item of items) {
     for (const type of item.types) {
       if (type === 'text/html') html ||= await (await item.getType(type)).text()
       else if (type === 'text/plain') text ||= await (await item.getType(type)).text()
       else if (type.startsWith('image/')) image ??= await item.getType(type)
     }
   }
+  if (items.length && !html && !text && !image && items.some(item =>
+    item.types.some(type => type !== 'text/plain' && type !== 'text/html'))) latest = undefined
   return pick(html, text, image)
 }
 

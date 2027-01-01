@@ -1,5 +1,6 @@
+import { pasteTarget, type PastePayload } from '../ipadFields'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { createEditor, type NoteEditor, type NoteObject } from '../editor'
+import { createEditor, type NoteEditor, type NoteObject, type Viewport } from '../editor'
 import { readPdf } from '../pdf/pdfStorage'
 import type { PdfDestination, PdfRegion } from '../pdf/pdfRegion'
 import type { Card } from './cardStorage'
@@ -31,10 +32,12 @@ async function checkPasteResources(objects: NoteObject[]) {
 
 type Props = {
   card: Card
+  view?: Viewport
   onEditorMount: (id: string, editor: NoteEditor, checkpoint: () => void) => () => void
   onAdjust: (id: string, region: PdfRegion) => void
   cards: Card[]
   onOpenCard: (id: string) => void
+  canInsertPdf: boolean
   onStartPdfRegion: PickPdf
   onOpenPdfSource: (region: PdfDestination) => void
 }
@@ -46,10 +49,36 @@ export default function CardEditor(props: Props) {
   useLayoutEffect(() => { callbacks.current = props })
   const [editor, setEditor] = useState<NoteEditor>()
   const [error, setError] = useState('')
+  const [menu, setMenu] = useState<{ x: number; y: number; paste: (payload?: PastePayload) => void }>()
   const [notice, setNotice] = useState<{ message: string; localPaste?: () => void }>()
   const [missing, setMissing] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const retry = useRef<() => void>(() => {})
+
+  useLayoutEffect(() => {
+    if (!notice) return
+    const timer = window.setTimeout(() => setNotice(undefined), notice.localPaste ? 6000 : 2800)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
+  useLayoutEffect(() => {
+    if (!menu) return
+    const close = () => setMenu(undefined)
+    const outside = (event: PointerEvent) => {
+      if (!(event.target instanceof Element && event.target.closest('.paper-paste')?.parentElement === host.current?.parentElement)) close()
+    }
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('keydown', escape)
+    window.addEventListener('resize', close)
+    const stop = editor?.subscribe(close)
+    return () => {
+      stop?.()
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('keydown', escape)
+      window.removeEventListener('resize', close)
+    }
+  }, [menu, editor])
 
   function follow(target: LinkTarget) {
     const props = callbacks.current
@@ -76,6 +105,8 @@ export default function CardEditor(props: Props) {
         current = createEditor(element, {
           history: session.history, externalPaper: true,
           checkPasteResources,
+          showPaste: (point, paste) => setMenu({ ...point, paste }),
+          hidePaste: () => setMenu(undefined),
           clipboardNotice: (message, localPaste) => setNotice(message ? { message, localPaste } : undefined),
           selectionColor: getComputedStyle(element).getPropertyValue('--focus').trim(),
         })
@@ -83,7 +114,7 @@ export default function CardEditor(props: Props) {
         current.registerObject(linkDefinition(follow))
         const writer = session.watch(current, setError)
         current.includeContent()
-        if (!session.fresh) current.setViewport(session.data.viewport)
+        if (callbacks.current.view || !session.fresh) current.setViewport(callbacks.current.view ?? session.data.viewport)
         else current.setViewport({ x: 38, y: 48, zoom: 1 })
         close = writer.close
         retry.current = writer.checkpoint
@@ -109,7 +140,12 @@ export default function CardEditor(props: Props) {
     {editor && <PaperControls editor={editor} />}
     <div className="card-surface" ref={host} aria-label="Card 画布" data-key={persistenceKey}
       data-ready={!!editor} />
-    {editor && <CardToolbar editor={editor} follow={follow} cards={props.cards.filter(card => card.id !== id)} adjust={props.onAdjust} insert={props.onStartPdfRegion} open={props.onOpenPdfSource} />}
+    {editor && <CardToolbar canInsertPdf={props.canInsertPdf} editor={editor} follow={follow} cards={props.cards.filter(card => card.id !== id)} adjust={props.onAdjust} insert={props.onStartPdfRegion} open={props.onOpenPdfSource} />}
+    {menu && <button className="text-button paper-paste" data-paste="label"
+      ref={pasteTarget(payload => { setMenu(undefined); menu.paste(payload) })} style={{
+      left: 'clamp(6px, ' + (menu.x - 38) + 'px, 100% - 82px)',
+      top: menu.y < 65 ? menu.y + 16 : menu.y - 60,
+    }} onClick={() => { setMenu(undefined); menu.paste() }}>粘贴</button>}
     {notice && <div role="alert" className="card-save-error">{notice.message}
       {notice.localPaste && <button className="text-button" onClick={notice.localPaste}>粘贴应用内副本</button>}
       <button className="text-button" onClick={() => setNotice(undefined)}>关闭</button>

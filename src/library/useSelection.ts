@@ -16,7 +16,9 @@ export function useSelection(visible: Record<Pane, Entry[]>, disabled: boolean, 
   const pane = useRef<Pane>('folder')
   const anchor = useRef('')
   const drag = useRef<string[] | null>(null)
-  const touch = useRef<{ id: number; x: number; y: number } | null>(null)
+  const preview = useRef<HTMLDivElement>(null)
+  const [movingKeys, setMovingKeys] = useState<string[]>([])
+  const touch = useRef<{ id: number; x: number; y: number; since: number; direct: boolean } | null>(null)
   const suppressClick = useRef(false)
   const keys = [...picked]
 
@@ -24,7 +26,11 @@ export function useSelection(visible: Record<Pane, Entry[]>, disabled: boolean, 
     const node = surface.current!
     // Stop scroll momentum from consuming the tap immediately after a touch drop.
     function preventScroll(event: TouchEvent) {
-      if (touch.current && event.cancelable) event.preventDefault()
+      const start = touch.current
+      if (!start || !event.cancelable || event.touches.length !== 1) return
+      const finger = event.touches[0]
+      if (start.direct || drag.current || performance.now() - start.since >= 200 ||
+          Math.abs(finger.clientX - start.x) > Math.abs(finger.clientY - start.y)) event.preventDefault()
     }
     node.addEventListener('touchmove', preventScroll, { passive: false })
     return () => node.removeEventListener('touchmove', preventScroll)
@@ -107,6 +113,8 @@ export function useSelection(visible: Record<Pane, Entry[]>, disabled: boolean, 
 
   function finish(target?: Destination) {
     const moving = drag.current
+    if (preview.current) preview.current.hidden = true
+    if (moving) setMovingKeys([])
     drag.current = null
     touch.current = null
     setHover(undefined)
@@ -147,26 +155,44 @@ export function useSelection(visible: Record<Pane, Entry[]>, disabled: boolean, 
     return {
       draggable: !disabled,
       'aria-pressed': multi || picked.size ? selected : undefined,
+      'data-moving': movingKeys.includes(id) || undefined,
       'data-cut': clipboard?.cut && clipboard.keys.includes(id) || undefined,
       onClick: (event: MouseEvent) => select(event, item, side, open),
       onDragStart(event: DragEvent) {
         if (touch.current) { event.preventDefault(); return }
         drag.current = moving
+        setMovingKeys(moving)
         event.dataTransfer.effectAllowed = 'move'
         event.dataTransfer.setData('application/x-cardinal-resources', JSON.stringify(moving))
       },
       onDragEnd: () => finish(),
-      onPointerDown(event: PointerEvent) {
+      onPointerDown(event: PointerEvent<HTMLElement>) {
+        event.currentTarget.draggable = !disabled && event.pointerType === 'mouse'
         suppressClick.current = false
-        if (!disabled && selected && event.isPrimary && event.pointerType !== 'mouse') {
-          touch.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+        if (!disabled && event.isPrimary && event.pointerType !== 'mouse') {
+          touch.current = { id: event.pointerId, x: event.clientX, y: event.clientY, since: performance.now(), direct: selected || event.pointerType === 'pen' }
           event.currentTarget.setPointerCapture(event.pointerId)
         }
       },
       onPointerMove(event: PointerEvent) {
         const start = touch.current
-        if (!start || start.id !== event.pointerId || Math.hypot(event.clientX-start.x, event.clientY-start.y) < 8) return
-        drag.current = moving
+        if (!start || start.id !== event.pointerId || (!drag.current && Math.hypot(event.clientX-start.x, event.clientY-start.y) < 8)) return
+        if (!drag.current && !start.direct && performance.now() - start.since < 200 &&
+            Math.abs(event.clientY - start.y) > Math.abs(event.clientX - start.x)) {
+          touch.current = null
+          return
+        }
+        const badge = preview.current!
+        if (!drag.current) {
+          drag.current = moving
+          setMovingKeys(moving)
+          badge.textContent = moving.length > 1 ? '移动 ' + moving.length + ' 项' : '移动 · ' + item.title
+          badge.hidden = false
+        }
+        // Keep the label above the finger without re-rendering the tree on every move.
+        const x = Math.max(8, Math.min(event.clientX - badge.offsetWidth / 2, window.innerWidth - badge.offsetWidth - 8))
+        const y = event.clientY < 76 ? event.clientY + 28 : event.clientY - 70
+        badge.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)'
         setHover(targetAt(event))
       },
       onPointerUp(event: PointerEvent) {
@@ -178,7 +204,7 @@ export function useSelection(visible: Record<Pane, Entry[]>, disabled: boolean, 
       onLostPointerCapture() { if (touch.current) finish() },
     }
   }
-  return { surface, multi, begin, picked, clear, all, store, paste, clipboard, cancel: () => setClipboard(null),
+  return { surface, preview, multi, begin, picked, clear, all, store, paste, clipboard, cancel: () => setClipboard(null),
     move: () => choose(keys), remove: () => remove(keys), source, destination,
     focus: (side: Pane) => { pane.current = side } }
 }

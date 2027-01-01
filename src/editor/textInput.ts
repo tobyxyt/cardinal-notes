@@ -32,6 +32,7 @@ export function openText(host: HTMLElement, data: TextData, transform: Transform
   field.setAttribute('aria-multiline', 'true')
   field.setAttribute('aria-label', '编辑画布文字')
   field.contentEditable = 'plaintext-only'
+  field.inputMode = 'text'
   const { fontSize, color, width, align } = data
   // Use a readable native font size on iOS, then transform to document units.
   const size = Math.max(16, fontSize)

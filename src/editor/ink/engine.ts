@@ -18,6 +18,9 @@ export class CardinalInkEngine {
   private headingVy = 1;
 
   public begin(point: StrokePoint, options: PenOptions, c?: CanvasRenderingContext2D): void {
+    this.widths = []
+    this.stable = 0
+    this.tipBounds = undefined
     this.samples = [point];
     this.points = [point];
     this.curvePoints = [];
@@ -161,31 +164,83 @@ export class CardinalInkEngine {
   // state and geometry cached on the mounted node, never a bitmap.
   public get controls(): readonly CurvePoint[] { return this.curvePoints; }
 
-  // Replay only. Symmetric exponential smoothing over distance keeps turns
-  // and timing intact and avoids a directional delay in the pressure profile.
-  public smoothWidths(size: number) {
-    const points = this.curvePoints;
-    if (points.length < 3) return;
-    const radius = Math.max(2, Math.min(10, size * 1.5));
-    const widths = points.map(p => p.width);
-    for (const step of [1, -1]) {
-      let i = step === 1 ? 0 : points.length - 1;
-      let width = points[i].width;
-      for (i += step; i >= 0 && i < points.length; i += step) {
-        const p = points[i], prev = points[i-step];
-        const distance = Math.hypot(p.x-prev.x, p.y-prev.y);
-        width += (p.width-width) * -Math.expm1(-distance/radius);
-        widths[i] += (width-p.width)/2;
-      }
+  // Forward widths are final as soon as a point arrives. The backward pass
+  // only revisits the live end, always starting from unsmoothed widths.
+  private widths: { raw: number; forward: number; decay: number }[] = []
+  private stable = 0
+  private tipBounds?: [number, number, number, number]
+
+  public smoothWidths(size: number, live = false) {
+    const points = this.curvePoints
+    const radius = Math.max(2, Math.min(10, size * 1.5))
+    const widths = this.widths
+    for (let i = widths.length; i < points.length; i++) {
+      const p = points[i], prev = points[i-1]
+      const decay = prev ? Math.exp(-Math.hypot(p.x-prev.x, p.y-prev.y)/radius) : 0
+      const forward = prev ? p.width + decay * (widths[i-1].forward - p.width) : p.width
+      widths.push({ raw:p.width, forward, decay })
     }
-    points.forEach((p,i) => { p.width = widths[i]; });
+    if (points.length < 3) return 0
+    let backward = widths[points.length-1].raw
+    let influence = 1
+    let end = 0
+    for (let i = points.length-1; i >= this.stable; i--) {
+      const { raw, forward, decay } = widths[i]
+      points[i].width = (forward + backward) / 2
+      backward = raw + decay * (backward - raw)
+      influence *= decay
+      if (live && influence < 0.001 && !end) end = i
+    }
+    if (!live) this.widths = []
+    return end
+  }
+
+  private paintRange(c: CanvasRenderingContext2D, options: PenOptions, start: number, end: number) {
+    const first = this.curvePoints[0]
+    if (!start && end) drawNibStamp(c, first.x, first.y, first.width, options)
+    for (let i = Math.max(1,start); i < end; i++) this.drawStep(c, options, i+1)
+  }
+
+  // The tip responds to every input batch. Only advance the stable layer
+  // once per display frame, after all coalesced samples have arrived.
+  public preview(tail: CanvasRenderingContext2D, options: PenOptions) {
+    const end = Math.max(this.stable, this.smoothWidths(options.size, true))
+    this.paintTip(tail, options)
+    return end
+  }
+
+  public settle(end: number, tail: CanvasRenderingContext2D, options: PenOptions,
+                render: (bounds: [number, number, number, number], draw: (ctx: CanvasRenderingContext2D) => void) => void) {
+    if (end <= this.stable) return
+    render(this.bounds(this.stable, end), ctx => this.paintRange(ctx, options, this.stable, end))
+    this.stable = end
+    this.paintTip(tail, options)
+  }
+
+  private paintTip(tail: CanvasRenderingContext2D, options: PenOptions) {
+    // Clear just the previous tip, in stroke coordinates. Include both
+    // preceding controls because a quadratic starts at their midpoint.
+    if (this.tipBounds) tail.clearRect(...this.tipBounds)
+    this.tipBounds = this.bounds(this.stable, this.curvePoints.length)
+    this.paintRange(tail, options, this.stable, this.curvePoints.length)
+  }
+
+  private bounds(start: number, end: number): [number, number, number, number] {
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, pad = 2
+    for (let i = Math.max(0, start-2); i < end; i++) {
+      const p = this.curvePoints[i]
+      left = Math.min(left,p.x)
+      top = Math.min(top,p.y)
+      right = Math.max(right,p.x)
+      bottom = Math.max(bottom,p.y)
+      pad = Math.max(pad,p.width/2 + 2)
+    }
+    return [left-pad, top-pad, right-left+2*pad, bottom-top+2*pad]
   }
 
   public paint(c: CanvasRenderingContext2D, options: PenOptions, up?: StrokePoint): void {
-    const first = this.curvePoints[0];
-    c.save();
-    drawNibStamp(c, first.x, first.y, first.width, options);
-    for (let len = 2; len <= this.curvePoints.length; len++) this.drawStep(c, options, len);
+    c.save()
+    this.paintRange(c, options, 0, this.curvePoints.length)
     if (up) drawTail(c, this.curvePoints, this.samples, up, options);
     c.restore();
   }

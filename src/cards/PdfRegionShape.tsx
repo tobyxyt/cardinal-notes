@@ -20,7 +20,9 @@ export function pdfRegionDefinition(open: (region: PdfRegion) => void): ObjectDe
   }
 }
 
-export function insertPdfRegion(editor: NoteEditor, region: PdfRegion) {
+export type RegionPlacement = { region: PdfRegion; originalScale?: number }
+
+export function insertPdfRegion(editor: NoteEditor, { region, originalScale }: RegionPlacement) {
   const { width, height } = regionSize(region)
   const viewport = editor.getViewportBounds()
   const paper = editor.committedDocument.paper
@@ -29,7 +31,7 @@ export function insertPdfRegion(editor: NoteEditor, region: PdfRegion) {
     width: Math.min(viewport.x + viewport.width, paper.x + paper.width) - x,
     height: Math.min(viewport.y + viewport.height, paper.y + paper.height) - y,
   }
-  const scale = Math.min(2, view.width * 0.7 / width, view.height * 0.65 / height)
+  const scale = originalScale ?? Math.min(2, view.width * 0.7 / width, view.height * 0.65 / height)
   const id = editor.addObject({
     type: 'pdf-region',
     transform: {
