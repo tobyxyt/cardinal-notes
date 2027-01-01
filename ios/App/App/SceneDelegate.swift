@@ -241,8 +241,10 @@ private final class PasteEntry: UIView {
             [UTType.text.identifier, UTType.image.identifier, UTType.url.identifier])
         let config = UIPasteControl.Configuration()
         config.displayMode = label ? .labelOnly : .iconOnly
-        config.baseBackgroundColor = .secondarySystemGroupedBackground
-        config.baseForegroundColor = .label
+        // Match the light Card toolbar even when iPadOS is in dark mode.
+        overrideUserInterfaceStyle = .light
+        config.baseBackgroundColor = .white
+        config.baseForegroundColor = UIColor(red: 87/255, green: 92/255, blue: 109/255, alpha: 1)
         let control = UIPasteControl(configuration: config)
         control.target = self
         control.frame = bounds
