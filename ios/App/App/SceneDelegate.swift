@@ -1,6 +1,7 @@
 import UIKit
 import Capacitor
 import WebKit
+import UniformTypeIdentifiers
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
@@ -28,7 +29,11 @@ private final class NotesBridgeController: CAPBridgeViewController {
     override func capacitorDidLoad() {
         super.capacitorDidLoad()
         guard UIDevice.current.userInterfaceIdiom == .pad, let webView = webView else { return }
-        webView.configuration.userContentController.add(FieldBridge(webView), name: "cardinalFields")
+        let scripts = webView.configuration.userContentController
+        scripts.add(FieldBridge(webView), name: "cardinalFields")
+        if #available(iOS 16.0, *) {
+            scripts.addScriptMessageHandler(PasteBridge(webView), contentWorld: .page, name: "cardinalPaste")
+        }
     }
 }
 
@@ -104,5 +109,134 @@ private final class FieldBridge: NSObject, WKScriptMessageHandler {
         let y = point.y / web.bounds.width
         web.becomeFirstResponder()
         web.evaluateJavaScript("window.cardinalFocusField?.(\(entry.tag),\(x),\(y))")
+    }
+}
+
+// The system control owns the tap. Never inspect clipboard contents on layout,
+// app activation or a timer. Only a successful app write can seed a local hit.
+@available(iOS 16.0, *)
+private final class PasteBridge: NSObject, WKScriptMessageHandlerWithReply {
+    private weak var web: WKWebView?
+    private var buttons: [Int: PasteEntry] = [:]
+    private var copy: (count: Int, token: String)?
+
+    init(_ view: WKWebView) {
+        web = view
+        super.init()
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard let web = web, message.frameInfo.isMainFrame,
+              let url = message.frameInfo.request.url, url.scheme == "capacitor", url.host == "localhost" else {
+            replyHandler(nil, "Invalid source")
+            return
+        }
+        if let item = message.body as? [String: String], let token = item["token"],
+           let text = item["text"], let html = item["html"] {
+            let board = UIPasteboard.general
+            let before = board.changeCount
+            board.setItems([[UTType.utf8PlainText.identifier: Data(text.utf8),
+                             UTType.html.identifier: Data(html.utf8)]])
+            guard board.changeCount != before else {
+                replyHandler(nil, "Clipboard write failed")
+                return
+            }
+            copy = (board.changeCount, token)
+            replyHandler(token, nil)
+            return
+        }
+        guard let frames = message.body as? [[NSNumber]] else {
+            replyHandler(nil, "Invalid frames")
+            return
+        }
+        var previous = buttons
+        buttons.removeAll(keepingCapacity: true)
+        let width = web.bounds.width
+        for row in frames where row.count == 6 {
+            let id = row[0].intValue
+            let v = row.map { CGFloat($0.doubleValue) }
+            guard id > 0, v.allSatisfy({ $0.isFinite }) else { continue }
+            let frame = CGRect(x: v[1]*width, y: v[2]*width, width: v[3]*width, height: v[4]*width)
+            let button = previous.removeValue(forKey: id) ?? PasteEntry(label: row[5].boolValue)
+            button.receive = { [weak self] items in self?.paste(id, items) }
+            button.frame = frame
+            if button.superview == nil { web.addSubview(button) }
+            buttons[id] = button
+        }
+        for button in previous.values { button.removeFromSuperview() }
+        replyHandler(true, nil)
+    }
+
+    private func paste(_ id: Int, _ items: [NSItemProvider]) {
+        if let copy = copy, copy.count == UIPasteboard.general.changeCount {
+            deliver(id, ["token": copy.token])
+            return
+        }
+        copy = nil
+        Task { @MainActor in
+            var result: [String: String] = [:]
+            for item in items {
+                if result["html"] == nil, let data = await Self.data(item, .html) {
+                    result["html"] = String(data: data, encoding: .utf8)
+                }
+                if result["text"] == nil, item.canLoadObject(ofClass: NSString.self) {
+                    result["text"] = await withCheckedContinuation { continuation in
+                        item.loadObject(ofClass: NSString.self) { value, _ in
+                            continuation.resume(returning: (value as? NSString).map { $0 as String })
+                        }
+                    }
+                }
+                if result["text"] == nil, let data = await Self.data(item, .url) {
+                    result["text"] = String(data: data, encoding: .utf8)
+                }
+                if result["image"] == nil, let data = await Self.data(item, .image) {
+                    result["image"] = data.base64EncodedString()
+                }
+                if result["html"] != nil || result["text"] != nil || result["image"] != nil { break }
+            }
+            deliver(id, result)
+        }
+    }
+
+    private static func data(_ item: NSItemProvider, _ type: UTType) async -> Data? {
+        guard item.hasItemConformingToTypeIdentifier(type.identifier) else { return nil }
+        return await withCheckedContinuation { continuation in
+            item.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
+                continuation.resume(returning: data)
+            }
+        }
+    }
+
+    private func deliver(_ id: Int, _ payload: [String: String]) {
+        guard buttons[id] != nil else { return }
+        web?.callAsyncJavaScript("window.cardinalReceivePaste?.(id, payload)",
+            arguments: ["id": id, "payload": payload], in: nil, in: .page, completionHandler: nil)
+    }
+}
+
+@available(iOS 16.0, *)
+private final class PasteEntry: UIView {
+    var receive: (([NSItemProvider]) -> Void)?
+
+    init(label: Bool) {
+        super.init(frame: .zero)
+        pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers:
+            [UTType.text.identifier, UTType.image.identifier, UTType.url.identifier])
+        let config = UIPasteControl.Configuration()
+        config.displayMode = label ? .labelOnly : .iconOnly
+        config.baseBackgroundColor = .secondarySystemGroupedBackground
+        config.baseForegroundColor = .label
+        let control = UIPasteControl(configuration: config)
+        control.target = self
+        control.frame = bounds
+        control.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(control)
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func paste(itemProviders: [NSItemProvider]) {
+        receive?(itemProviders)
     }
 }
