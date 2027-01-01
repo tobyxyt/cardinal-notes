@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Scribble Lab 3</title>
+<title>Scribble Lab 4</title>
 <style>
 :root {color-scheme:light dark; font: 15px -apple-system, system-ui; color:#272440}
 body {margin:0; padding: 2px 3px}
@@ -22,6 +22,8 @@ input[type=checkbox]{width:19px;height:19px;accent-color:#7560c8}
 </head>
 <body>
 <canvas tabindex="0" aria-label="Pencil 试写区"></canvas>
+<header><strong>E　直接轻点 · 原生入口 + D2</strong></header>
+<input id="e" type="text" placeholder="试写后，用手指直接点这里" aria-label="E 网页输入框">
 <header><strong>A　HTML · WKWebView</strong><button type="button">清除笔迹</button></header>
 <input id="a" type="text" placeholder="用手指轻点，观察键盘" aria-label="HTML 输入框">
 <label><input type="checkbox" checked>手指抬起时主动聚焦（当前编辑器行为）</label>
@@ -34,6 +36,17 @@ function report(message){
   })
 }
 const field = document.querySelector('#a')
+const direct = document.querySelector('#e')
+function updateEntry(){
+  const rect = direct.getBoundingClientRect()
+  window.webkit?.messageHandlers?.scribbleLab?.postMessage({
+    entry: [rect.left,rect.top,rect.width,rect.height,window.innerWidth]
+  })
+}
+new ResizeObserver(updateEntry).observe(document.body)
+window.addEventListener('scroll',updateEntry)
+window.addEventListener('resize',updateEntry)
+window.visualViewport?.addEventListener('scroll',updateEntry)
 const destination = document.querySelector('#d')
 const assist = document.querySelector('input[type=checkbox]')
 const pad = document.querySelector('canvas')
@@ -78,13 +91,14 @@ for(const type of ['touchstart','touchmove','touchend'])pad.addEventListener(typ
 assist.onchange=()=>report('A 主动聚焦 '+(assist.checked?'开':'关'))
 function activeName(){
   const el = document.activeElement
+  if(el===direct) return 'E'
   if(el===field) return 'A'
   if(el===destination) return 'D'
   if(el===pad) return 'pad'
   if(el===assist) return 'switch'
   return el?.tagName ?? '—'
 }
-for(const [name,input] of [['A',field],['D',destination]]){
+for(const [name,input] of [['A',field],['D',destination],['E',direct]]){
   for(const type of ['pointerdown','pointerup','pointercancel','focus','blur','click','input','compositionstart','compositionend']){
     input.addEventListener(type,e=>{
       report(name+' '+type+' '+(e.pointerType||''))
@@ -97,7 +111,8 @@ let latestTrial
 window.focusD = trial => {
   latestTrial = trial
   report(trial+' focus() 前')
-  destination.focus({preventScroll:true})
+  const target = trial.startsWith('E#') ? direct : destination
+  target.focus({preventScroll:true})
   report(trial+' focus() 后')
   // Only observe. Do not retry focus or perform additional native script calls.
   for(const ms of [100, 600, 1800]){
@@ -106,7 +121,7 @@ window.focusD = trial => {
   return 'doc='+Number(document.hasFocus())+' DOM='+activeName()
 }
 window.visualViewport?.addEventListener('resize',()=>report('Web 高度 '+Math.round(visualViewport.height)))
-report('A / D / D2 就绪 · A 主动聚焦开')
+report('A / D / D2 / E 就绪 · A 主动聚焦开')
 </script>
 </body>
 </html>

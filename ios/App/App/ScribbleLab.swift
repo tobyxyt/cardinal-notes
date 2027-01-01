@@ -15,12 +15,27 @@ final class LabWindow: UIWindow {
     }
 }
 
+// Only cover the unfocused E field. Let other input types hit WebKit.
+private final class FingerEntry: UIButton {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard event?.type == .touches else { return nil }
+        if let touches = event?.allTouches, touches.contains(where: { $0.type != .direct }) {
+            return nil
+        }
+        return super.hitTest(point, with: event)
+    }
+}
+
 private final class LogBridge: NSObject, WKScriptMessageHandler {
     weak var owner: ScribbleLab?
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame,
-              let data = message.body as? [String: Any],
-              let line = data["message"] as? String,
+              let data = message.body as? [String: Any] else { return }
+        if let rect = data["entry"] as? [NSNumber] {
+            owner?.positionEntry(rect)
+            return
+        }
+        guard let line = data["message"] as? String,
               let focused = data["documentFocused"] as? Bool,
               let active = data["active"] as? String else { return }
         owner?.webEvent(String(line.prefix(96)), focused, String(active.prefix(16)))
@@ -29,6 +44,7 @@ private final class LogBridge: NSObject, WKScriptMessageHandler {
 
 final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UITextFieldDelegate {
     private let web = CAPBridgeViewController()
+    private let entry = FingerEntry(frame: .zero)
     private let normal = UITextField()
     private let blocked = UITextField()
     private let status = UILabel()
@@ -46,7 +62,7 @@ final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UIText
     private var activeElement = "?"
     private var trialNumber = 0
     private var webFocus: String {
-        documentFocus == "1" && ["A", "D"].contains(activeElement) ? activeElement : "—"
+        documentFocus == "1" && ["A", "D", "E"].contains(activeElement) ? activeElement : "—"
     }
     private lazy var launchD2 = button("启动 D2", #selector(focusD2))
     private lazy var launchD = button("启动 D", #selector(focusD))
@@ -104,10 +120,10 @@ final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UIText
         compact = scroll.heightAnchor.constraint(equalTo: columns.heightAnchor, multiplier: 0.59)
         layout(for: view.bounds.width)
 
-        let title = label("Scribble Lab 3", 22, bold: true)
+        let title = label("Scribble Lab 4", 22, bold: true)
         title.textAlignment = .center
         form.addArrangedSubview(title)
-        let instructions = label("每轮先收起键盘，用 Pencil 试写后直接用手指点一次「启动 D」或「启动 D2」。等待 3 秒，期间不要再点屏幕。", 14)
+        let instructions = label("每轮先收起键盘，用 Pencil 试写后用手指直接点一次 E 输入框。对照组点「启动 D」或「启动 D2」。等待 3 秒，期间不要再点屏幕。", 14)
         instructions.textColor = .secondaryLabel
         form.addArrangedSubview(instructions)
 
@@ -120,7 +136,10 @@ final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UIText
         web.webView?.backgroundColor = .clear
         web.webView?.scrollView.isScrollEnabled = false
         form.addArrangedSubview(web.view)
-        web.view.heightAnchor.constraint(equalToConstant: 315).isActive = true
+        web.view.heightAnchor.constraint(equalToConstant: 400).isActive = true
+        entry.isAccessibilityElement = false
+        entry.addTarget(self, action: #selector(focusE(_:event:)), for: .touchUpInside)
+        web.view.addSubview(entry)
         web.didMove(toParent: self)
         for entry in [launchD, launchD2] {
             entry.backgroundColor = .systemIndigo
@@ -200,7 +219,7 @@ final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UIText
 
     func observe(_ touch: UITouch) {
         let source = touch.type == .pencil ? "Pencil" : touch.type == .direct ? "手指" : "指针"
-        let areas: [(UIView, String)] = [(launchD, "D 原生入口"), (launchD2, "D2 原生入口"), (control, "原生对照"),
+        let areas: [(UIView, String)] = [(entry, "E 原生入口"), (launchD, "D 原生入口"), (launchD2, "D2 原生入口"), (control, "原生对照"),
                                         (normal, "B"), (blocked, "C"), (web.view, "Web")]
         let hit = areas.first { touch.view?.isDescendant(of: $0.0) == true }?.1 ?? "其他区域"
         record(source + " ↓ " + hit)
@@ -227,15 +246,30 @@ final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UIText
         }
     }
 
-    @objc private func focusD() { runTrial(activateWebView: false) }
-    @objc private func focusD2() { runTrial(activateWebView: true) }
+    func positionEntry(_ values: [NSNumber]) {
+        guard values.count == 5, let wk = web.webView else { return }
+        let v = values.map { CGFloat($0.doubleValue) }
+        guard v[4] > 0 else { return }
+        let scale = wk.bounds.width / v[4]
+        let box = CGRect(x: v[0]*scale, y: v[1]*scale, width: v[2]*scale, height: v[3]*scale)
+        entry.frame = wk.convert(box, to: web.view)
+        web.view.bringSubviewToFront(entry)
+        record("E 入口位置 \(entry.frame.integral)")
+    }
 
-    private func runTrial(activateWebView: Bool) {
+    @objc private func focusE(_ sender: UIButton, event: UIEvent) {
+        guard event.allTouches?.contains(where: { $0.type == .direct }) == true else { return }
+        runTrial("E")
+    }
+    @objc private func focusD() { runTrial("D") }
+    @objc private func focusD2() { runTrial("D2") }
+
+    private func runTrial(_ name: String) {
         guard let view = web.webView else { record("WebView 未就绪"); return }
         trialNumber += 1
-        let id = (activateWebView ? "D2" : "D") + "#\(trialNumber)"
+        let id = name + "#\(trialNumber)"
         record("\(id) touchUpInside")
-        if activateWebView {
+        if name != "D" {
             let accepted = view.becomeFirstResponder()
             record("\(id) becomeFirstResponder() → \(accepted)")
         }
@@ -288,6 +322,8 @@ final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UIText
             let field = normal.isFirstResponder ? normal : blocked.isFirstResponder ? blocked : nil
             if let field = field {
                 scroll.scrollRectToVisible(field.convert(field.bounds, to: scroll).insetBy(dx: 0, dy: -10), animated: false)
+            } else if webFocus == "E" {
+                scroll.scrollRectToVisible(entry.convert(entry.bounds, to: scroll).insetBy(dx: 0, dy: -10), animated: false)
             } else if webFocus != "—" {
                 scroll.scrollRectToVisible(web.view.convert(web.view.bounds, to: scroll), animated: false)
             }
@@ -297,6 +333,7 @@ final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UIText
     func webEvent(_ event: String, _ focused: Bool, _ element: String) {
         documentFocus = focused ? "1" : "0"
         activeElement = element
+        entry.isHidden = focused && element == "E"
         record(event)
     }
 
@@ -327,7 +364,7 @@ final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UIText
         record("手动收起")
     }
     @objc private func copyLog() {
-        UIPasteboard.general.string = "Scribble Lab 3 · \(UIDevice.current.model) · iPadOS \(UIDevice.current.systemVersion)\nWK=WebView.isFirstResponder · doc=document.hasFocus · DOM=activeElement（网页状态取最近一次上报，D 和 D2 共用 DOM=D）\n" + lines.joined(separator: "\n")
+        UIPasteboard.general.string = "Scribble Lab 4 · \(UIDevice.current.model) · iPadOS \(UIDevice.current.systemVersion)\nWK=WebView.isFirstResponder · doc=document.hasFocus · DOM=activeElement（网页状态取最近一次上报，D 和 D2 共用 DOM=D，E 直接轻点走 D2）\n" + lines.joined(separator: "\n")
         record("已复制日志")
     }
     @objc private func clearLog() {
