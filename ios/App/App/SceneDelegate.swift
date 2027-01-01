@@ -132,13 +132,20 @@ private final class PasteBridge: NSObject, WKScriptMessageHandlerWithReply {
             replyHandler(nil, "Invalid source")
             return
         }
-        if let item = message.body as? [String: String], let token = item["token"],
+        if message.body as? String == "reset" {
+            copy = nil
+            replyHandler(true, nil)
+            return
+        }
+        if let item = message.body as? [String: String], let token = item["token"], UUID(uuidString: token) != nil,
            let text = item["text"], let html = item["html"] {
             let board = UIPasteboard.general
-            let before = board.changeCount
+            // changeCount can be batched until the end of the run loop. Confirm
+            // this specific write by type, without reading any clipboard data.
+            let marker = "com.cardinalnotes.copy." + token
             board.setItems([[UTType.utf8PlainText.identifier: Data(text.utf8),
-                             UTType.html.identifier: Data(html.utf8)]])
-            guard board.changeCount != before else {
+                             UTType.html.identifier: Data(html.utf8), marker: Data([1])]])
+            guard board.contains(pasteboardTypes: [marker]) else {
                 replyHandler(nil, "Clipboard write failed")
                 return
             }
@@ -169,7 +176,8 @@ private final class PasteBridge: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     private func paste(_ id: Int, _ items: [NSItemProvider]) {
-        if let copy = copy, copy.count == UIPasteboard.general.changeCount {
+        if let copy = copy, copy.count == UIPasteboard.general.changeCount,
+           UIPasteboard.general.contains(pasteboardTypes: ["com.cardinalnotes.copy." + copy.token]) {
             deliver(id, ["token": copy.token])
             return
         }
@@ -190,8 +198,16 @@ private final class PasteBridge: NSObject, WKScriptMessageHandlerWithReply {
                 if result["text"] == nil, let data = await Self.data(item, .url) {
                     result["text"] = String(data: data, encoding: .utf8)
                 }
-                if result["image"] == nil, let data = await Self.data(item, .image) {
-                    result["image"] = data.base64EncodedString()
+                if result["image"] == nil, item.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                    if let data = await Self.data(item, .image) {
+                        result["image"] = data.base64EncodedString()
+                    } else if item.canLoadObject(ofClass: UIImage.self) {
+                        result["image"] = await withCheckedContinuation { continuation in
+                            item.loadObject(ofClass: UIImage.self) { value, _ in
+                                continuation.resume(returning: (value as? UIImage)?.pngData()?.base64EncodedString())
+                            }
+                        }
+                    }
                 }
                 if result["html"] != nil || result["text"] != nil || result["image"] != nil { break }
             }
