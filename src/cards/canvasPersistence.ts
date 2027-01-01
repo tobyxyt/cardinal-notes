@@ -81,7 +81,7 @@ async function load(key: string): Promise<Loaded> {
 function save(db: IDBDatabase, key: string, previous: Loaded, data: CanvasData) {
   const changed = !previous.token || previous.data.document !== data.document
   const token = changed ? crypto.randomUUID() : previous.token
-  return transaction<Loaded>(db, 'readwrite', (tx, done, fail) => {
+  const result = transaction<Loaded>(db, 'readwrite', (tx, done, fail) => {
     const headers = tx.objectStore('documents')
     const request = headers.get(key)
     request.onsuccess = () => {
@@ -110,6 +110,8 @@ function save(db: IDBDatabase, key: string, previous: Loaded, data: CanvasData) 
       } catch (error) { fail(error) }
     }
   })
+  if (changed) void result.then(() => window.dispatchEvent(new Event('notes-changed')), () => {})
+  return result
 }
 
 export async function writeCanvas(key: string, data: CanvasData) {
@@ -133,6 +135,17 @@ export async function readCanvas(key: string) {
   await waitForCanvasSaves(key)
   const { data, token } = await load(key)
   return token ? data : null
+}
+
+export async function canvasTokens(keys: string[]) {
+  return transaction<(string | null)[]>(await database(), 'readonly', (tx, done) => {
+    const tokens: (string | null)[] = []
+    for (const key of keys) {
+      const request = tx.objectStore('documents').get(key)
+      request.onsuccess = () => tokens.push(request.result?.token ?? null)
+    }
+    done(tokens)
+  })
 }
 
 // Standalone links and PDF regions have their own indexed key ranges.

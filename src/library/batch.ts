@@ -5,7 +5,7 @@ import { linkOf } from '../cards/links'
 import { readSettledReferences } from '../cards/pdfReferenceIndex'
 import { changePdfs, listPdfs, readPdf, renamePdf, type PdfFile } from '../pdf/pdfStorage'
 import { pruneDocuments, updateWorkspaces } from '../workspace/workspaceStorage'
-import { LIBRARY_KEY, moveCard, nameFolder, readLibrary, validateLibrary, type LibraryData } from './libraryStorage'
+import { LIBRARY_KEY, moveCard, nameFolder, readLibrary, recordDeletions, validateLibrary, type LibraryData } from './libraryStorage'
 import { catalog, key, normalized, type Entry } from './resources'
 
 type PdfCopy = { file: PdfFile; blob: Blob }
@@ -90,6 +90,7 @@ export function renameResource(item: Entry, value: string) {
     if (item.kind === 'folder') {
       const next = nameFolder(data, name, resource.parent, item.id)
       localStorage.setItem(LIBRARY_KEY, JSON.stringify(next))
+      window.dispatchEvent(new Event('notes-changed'))
       return next
     }
     if (item.kind === 'card') {
@@ -172,6 +173,7 @@ export async function deleteResources(keys: string[]) {
       connections: cards.connections?.filter(pair => !pair.some(id => removed.has('card:' + id))),
       pendingDeletes: [...cards.pendingDeletes, ...pending],
     }, pdfs.map(file => file.id), [])
+    recordDeletions([...removed])
     const cardIds = new Set(items.map(item => item.id))
     const pdfIds = new Set(files.filter(file => !removed.has('pdf:' + file.id)).map(file => file.id))
     await updateWorkspaces(current => pruneDocuments(pruneDocuments(current, 'card', cardIds), 'pdf', pdfIds))

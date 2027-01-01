@@ -31,7 +31,7 @@ type Manifest = {
   library: LibraryData
 }
 
-type ValidatedBackup = {
+export type ValidatedBackup = {
   manifest: Manifest
   canvases: Map<string, CanvasData>
   pdfs: { file: PdfFile; blob: Blob }[]
@@ -44,7 +44,7 @@ function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
 }
 
-function checkManifest(value: unknown): Manifest {
+export function checkManifest(value: unknown): Manifest {
   const manifest = value as Manifest | null
   check(manifest?.format === FORMAT, '这不是 Cardinal Notes 备份。')
   check(manifest.version === VERSION || manifest.version === 4, '备份格式版本不兼容。')
@@ -85,7 +85,7 @@ function checkManifest(value: unknown): Manifest {
   return { ...manifest, library, workspaces }
 }
 
-async function verifyPdf(file: PdfFile, blob: Blob) {
+export async function verifyPdf(file: PdfFile, blob: Blob) {
   const bytes = await blob.arrayBuffer()
   check(bytes.byteLength && await pdfHash(bytes) === file.hash, `PDF 内容不完整或校验失败：${file.name}`)
   const task = openPdf(bytes)
@@ -100,7 +100,7 @@ async function verifyPdf(file: PdfFile, blob: Blob) {
   }
 }
 
-function verifyCanvas(canvas: CanvasData, title: string, pages: Map<string, number>) {
+export function verifyCanvas(canvas: CanvasData, title: string, pages: Map<string, number>) {
   const definitions = [...geometryObjects, textObject, inkObject, imageObject, { type: 'link', validate: validLinkData }]
   for (const { type, data } of canvas.document.objects) {
     if (type === 'link') {
@@ -257,7 +257,8 @@ export async function readBackup(file: Blob): Promise<ValidatedBackup> {
   }
 }
 
-export async function restoreWorkspace({ manifest, canvases, pdfs }: ValidatedBackup) {
+export async function restoreWorkspace({ manifest, canvases, pdfs }: ValidatedBackup,
+  beforeSwitch?: (dataset: string) => Promise<void>) {
   check(readActiveDataset() === workspaceDataset, '当前数据已在另一标签页切换，请刷新后重试。')
   const dataset = crypto.randomUUID()
   const cardsKey = datasetKey(CARD_LIST_SUFFIX, dataset)
@@ -281,6 +282,7 @@ export async function restoreWorkspace({ manifest, canvases, pdfs }: ValidatedBa
     localStorage.setItem(cardsKey, JSON.stringify(cards))
     localStorage.setItem(workspacesKey, JSON.stringify(manifest.workspaces))
     localStorage.setItem(foldersKey, JSON.stringify(manifest.library))
+    await beforeSwitch?.(dataset)
     // A single atomic pointer write activates both Card and PDF data on the next load.
     localStorage.setItem(ACTIVE_DATASET_KEY, dataset)
   } catch (error) {

@@ -1,0 +1,86 @@
+.backup-bar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.lan-trigger {
+  position: relative;
+}
+.lan-trigger i {
+  position: absolute;
+  right: 3px;
+  bottom: 4px;
+  background: #9295a3;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.lan-trigger i[data-state='ok'] {
+  background: #18865e;
+}
+.lan-trigger i[data-state='conflict'] {
+  background: #ce5224;
+}
+.lan-trigger i[data-state='busy'] {
+  background: var(--focus);
+}
+.lan-dialog {
+  color: var(--ink);
+  width: min(400px, 80vw);
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  max-height: 75vh;
+  box-shadow: 0 12px 52px #17183333;
+  line-height: 1.55;
+}
+.lan-dialog::backdrop {
+  background: #16122a42;
+}
+.lan-dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 17px;
+}
+.lan-dialog p {
+  color: var(--muted);
+}
+.lan-dialog section {
+  margin: 12px 0;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--chrome);
+  overflow-wrap: anywhere;
+}
+.lan-dialog button,
+.lan-dialog select,
+.lan-dialog input,
+.lan-dialog textarea {
+  font: inherit;
+  border: 1px solid var(--line);
+  background: white;
+  color: inherit;
+  padding: 8px 12px;
+  border-radius: 8px;
+  margin: 4px 5px 4px 0;
+  cursor: pointer;
+}
+.lan-dialog button.primary {
+  background: var(--accent);
+  color: white;
+}
+.lan-dialog input,
+.lan-dialog textarea,
+.lan-dialog img {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  margin: 8px auto;
+}
+.lan-dialog img {
+  max-width: 256px;
+}
+.lan-dialog button:disabled {
+  opacity: 0.55;
+}

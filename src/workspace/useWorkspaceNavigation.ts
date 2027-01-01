@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { LibraryDocument } from '../library/Library'
 import type { useWorkspaceSessions } from './useWorkspaceSessions'
 import { changeSession, FLUSH_VIEWS, GENERAL_WORKSPACE, newWorkspace, activate, type WorkspaceData, type WorkspaceSession } from './workspaceStorage'
@@ -6,7 +6,19 @@ import { changeSession, FLUSH_VIEWS, GENERAL_WORKSPACE, newWorkspace, activate, 
 export type Page = 'library' | 'workspaces' | 'editor'
 
 export function useWorkspaceNavigation({ active, commit, update }: ReturnType<typeof useWorkspaceSessions>) {
-  const [page, setPage] = useState<Page>('editor')
+  const [page, setPage] = useState<Page>(() => {
+    const saved = sessionStorage.getItem('cardinal-notes:sync-page')
+    return saved === 'library' || saved === 'workspaces' ? saved : 'editor'
+  })
+  useEffect(() => {
+    sessionStorage.removeItem('cardinal-notes:sync-page')
+    function remember() {
+      sessionStorage.setItem('cardinal-notes:sync-page', page)
+      sessionStorage.setItem('cardinal-notes:sync-workspace', active.id)
+    }
+    window.addEventListener('sync-reload', remember)
+    return () => window.removeEventListener('sync-reload', remember)
+  }, [page, active.id])
   const navigation = useRef(0)
 
   function goTo(page: Page) {

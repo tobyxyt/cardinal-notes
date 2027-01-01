@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { CARD_LIST_KEY } from '../cards/cardStorage'
 import { verifySavedCanvas, waitForCanvasSaves, type LiveCanvas } from '../cards/canvasPersistence'
 import WorkspaceIcon from '../WorkspaceIcon'
+import SyncPanel from '../sync/SyncPanel'
 import { readActiveDataset, WORKSPACE_LOCK, workspaceDataset } from '../dataset'
 
 const RESTORED = 'cardinal-notes:restore-completed'
@@ -91,6 +92,7 @@ export default function BackupControls({ disabled, captureCanvases, setBusy, set
 
   return (
     <div className="backup-bar" aria-label="数据备份">
+      <SyncPanel disabled={disabled || !!progress} capture={captureCanvases} setBusy={setBusy} setPaused={setPaused} />
       <button type="button" className="tool-button more-button" aria-label="更多操作" title="更多操作"
         popoverTarget="workspace-actions" disabled={disabled || !!progress}>
         <WorkspaceIcon name="more" />

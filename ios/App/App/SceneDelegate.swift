@@ -28,6 +28,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 private final class NotesBridgeController: CAPBridgeViewController {
     override func capacitorDidLoad() {
         super.capacitorDidLoad()
+        bridge?.registerPluginInstance(CardinalLAN())
         guard UIDevice.current.userInterfaceIdiom == .pad, let webView = webView else { return }
         let scripts = webView.configuration.userContentController
         scripts.add(FieldBridge(webView), name: "cardinalFields")

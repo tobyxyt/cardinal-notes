@@ -14,7 +14,8 @@ export function useWorkspaceSessions() {
       return readLegacyWorkspace()
     }
   })
-  const [selectedId, setSelectedId] = useState<string | null>(GENERAL_WORKSPACE)
+  const [selectedId, setSelectedId] = useState<string | null>(() =>
+    sessionStorage.getItem('cardinal-notes:sync-workspace') ?? GENERAL_WORKSPACE)
   const [error, setError] = useState('')
   const active = data.items.find(({ id }) => id === selectedId) ?? data.items.find(({ id }) => id === (data.activeId ?? GENERAL_WORKSPACE))!
 
@@ -35,6 +36,7 @@ export function useWorkspaceSessions() {
     commit((current) => changeSession(current, id, change)), [commit])
 
   useEffect(() => {
+    sessionStorage.removeItem('cardinal-notes:sync-workspace')
     const pending = readCheckpoints()
     void commit((current) => {
       const initial = { ...current, activeId: GENERAL_WORKSPACE }

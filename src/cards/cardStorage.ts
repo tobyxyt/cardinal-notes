@@ -28,6 +28,7 @@ export function makeCard(items: Card[]): Card {
 
 export function saveCards(cards: CardListState) {
   localStorage.setItem(CARD_LIST_KEY, JSON.stringify(cards))
+  window.dispatchEvent(new Event('notes-changed'))
   return cards
 }
 

@@ -116,7 +116,7 @@ export default function App() {
           </button>
         )}
         <BackupControls
-          disabled={importingPdf}
+          disabled={busy || importingPdf}
           captureCanvases={() => cards.current?.captureCanvases()}
           setBusy={setBusy}
           setPaused={setPaused}

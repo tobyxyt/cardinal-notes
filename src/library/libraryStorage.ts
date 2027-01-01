@@ -6,6 +6,18 @@ export type LibraryData = { folders: Folder[]; placements: { pdfId: string; fold
 
 export const EMPTY_LIBRARY: LibraryData = { folders: [], placements: [] }
 export const LIBRARY_KEY = datasetKey('library')
+export const DELETIONS_KEY = datasetKey('lan-deletions')
+
+// Missing storage alone must not authorize deleting the other device's copy.
+export function recordDeletions(keys: string[]) {
+  if (!keys.length || !localStorage.getItem('cardinal-notes:peer')) return
+  try {
+    const prior: string[] = JSON.parse(localStorage.getItem(DELETIONS_KEY) ?? '[]')
+    localStorage.setItem(DELETIONS_KEY,JSON.stringify([...new Set([...prior,...keys])]))
+  } catch {
+    // Sync will ask for confirmation if the optional deletion receipt is absent.
+  }
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function libraryKey(dataset: string) {
@@ -61,8 +73,12 @@ export function readLibrary(): LibraryData {
 export function updateLibrary(change: (latest: LibraryData) => LibraryData) {
   return navigator.locks.request(LIBRARY_KEY, async () => {
     const pdfIds = new Set((await listPdfs()).map(({ id }) => id))
-    const data = validateLibrary(change(readLibrary()), pdfIds)
+    const previous = readLibrary()
+    const data = validateLibrary(change(previous), pdfIds)
     localStorage.setItem(LIBRARY_KEY, JSON.stringify(data))
+    const present = new Set(data.folders.map(f=>f.id))
+    recordDeletions(previous.folders.filter(f=>!present.has(f.id)).map(f=>'folder:'+f.id))
+    window.dispatchEvent(new Event('notes-changed'))
     return data
   })
 }

@@ -100,7 +100,7 @@ export async function renamePdf(file: PdfFile, name: string) {
   const db = await openDatabase()
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction('metadata', 'readwrite')
-    tx.oncomplete = () => resolve()
+    tx.oncomplete = () => { window.dispatchEvent(new Event('notes-changed')); resolve() }
     tx.onabort = () => reject(tx.error ?? new Error('无法重命名 PDF。'))
     tx.objectStore('metadata').put({ ...file, name })
   })
@@ -110,7 +110,7 @@ export async function changePdfs(remove: string[], add: { file: PdfFile; blob: B
   const db = await openDatabase()
   return new Promise<void>((resolve, reject) => {
     const transaction = db.transaction(['metadata', 'files'], 'readwrite')
-    transaction.oncomplete = () => resolve()
+    transaction.oncomplete = () => { window.dispatchEvent(new Event('notes-changed')); resolve() }
     transaction.onabort = () => reject(transaction.error ?? new Error('无法更新 PDF。'))
     const metadata = transaction.objectStore('metadata')
     const files = transaction.objectStore('files')
@@ -147,7 +147,10 @@ export async function savePdf(name: string, hash: string, blob: Blob) {
       metadata.add(file)
       transaction.objectStore('files').add(blob, file.id)
     }
-    transaction.oncomplete = () => resolve({ file, duplicate })
+    transaction.oncomplete = () => {
+      if (!duplicate) window.dispatchEvent(new Event('notes-changed'))
+      resolve({ file, duplicate })
+    }
     transaction.onabort = () => reject(transaction.error ?? new Error('PDF 存储已中断。'))
   })
 }
