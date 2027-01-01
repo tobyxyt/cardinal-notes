@@ -31,9 +31,42 @@ private final class NotesBridgeController: CAPBridgeViewController {
         guard UIDevice.current.userInterfaceIdiom == .pad, let webView = webView else { return }
         let scripts = webView.configuration.userContentController
         scripts.add(FieldBridge(webView), name: "cardinalFields")
+        scripts.addScriptMessageHandler(PaperDisplay(), contentWorld: .page, name: "cardinalPaperDisplay")
         if #available(iOS 16.0, *) {
             scripts.addScriptMessageHandler(PasteBridge(webView), contentWorld: .page, name: "cardinalPaste")
         }
+    }
+}
+
+// WebKit uses one UIKit point per CSS pixel at the default page scale.
+// Only expose the conversion factor, never the device identifier.
+private final class PaperDisplay: NSObject, WKScriptMessageHandlerWithReply {
+    private static let panelPPI: CGFloat = {
+        var info = utsname()
+        uname(&info)
+        let model = withUnsafeBytes(of: &info.machine) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        // Earlier mini screens share their native resolution with full-size iPads.
+        let mini = ["iPad5,1", "iPad5,2", "iPad11,1", "iPad11,2",
+                    "iPad14,1", "iPad14,2", "iPad16,1", "iPad16,2"]
+        if mini.contains(model) { return 326 }
+        let size = UIScreen.main.nativeBounds.size
+        return min(size.width, size.height) == 1488 ? 326 : 264
+    }()
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard message.frameInfo.isMainFrame, let web = message.webView else {
+            replyHandler(nil, "No display")
+            return
+        }
+        let screen = web.window?.windowScene?.screen ?? UIScreen.main
+        guard screen === UIScreen.main, screen.nativeScale > 0 else {
+            replyHandler(0, nil)
+            return
+        }
+        replyHandler(Double(Self.panelPPI / screen.nativeScale / 96), nil)
     }
 }
 
