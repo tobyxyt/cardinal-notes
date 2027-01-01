@@ -1,12 +1,80 @@
 <!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Cardinal Notes</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Scribble Lab</title>
+<style>
+:root {color-scheme:light dark; font: 15px -apple-system, system-ui; color:#272440}
+body {margin:0; padding: 2px 3px}
+canvas,input[type=text] {display:block; box-sizing:border-box; width:100%; border:1px solid #9694ab88; border-radius:10px; outline:none}
+canvas {height:104px; touch-action:none; -webkit-user-select:none; -webkit-touch-callout:none; background:#8380c009}
+input[type=text] {height:45px;padding:0 12px;font-size:17px;background:transparent;color:inherit}
+input:focus {border-color:#7661c4; box-shadow:0 0 0 2px #7661c426}
+header {display:flex;align-items:center;justify-content:space-between;margin:9px 0 6px}
+button {border:0;background:none;color:#7560c8;font:inherit;padding:5px}
+label {display:flex;align-items:center;font-size:13px;gap:6px;min-height:36px}
+input[type=checkbox]{width:19px;height:19px;accent-color:#7560c8}
+@media (prefers-color-scheme:dark) { :root{color:#efedff} button{color:#b4a1ff} }
+</style>
+</head>
+<body>
+<canvas tabindex="0" aria-label="Pencil 试写区"></canvas>
+<header><strong>A　HTML · WKWebView</strong><button type="button">清除笔迹</button></header>
+<input type="text" placeholder="用手指轻点，观察键盘" aria-label="HTML 输入框">
+<label><input type="checkbox" checked>手指抬起时主动聚焦（当前编辑器行为）</label>
+<script>
+const report = message => window.webkit?.messageHandlers?.scribbleLab?.postMessage(message)
+const field = document.querySelector('input[type=text]')
+const assist = document.querySelector('input[type=checkbox]')
+const pad = document.querySelector('canvas')
+const ctx = pad.getContext('2d')
+let active
+function reset(){
+  const ratio = window.devicePixelRatio || 1
+  pad.width = Math.round(pad.clientWidth*ratio)
+  pad.height = Math.round(pad.clientHeight*ratio)
+  ctx.scale(ratio,ratio)
+  ctx.fillStyle = '#918ca9'
+  ctx.font = '15px system-ui'
+  ctx.fillText('用 Apple Pencil 在这里写几笔',12,26)
+}
+new ResizeObserver(reset).observe(pad)
+document.querySelector('button').onclick = reset
+pad.addEventListener('pointerdown', e=>{
+  if(e.pointerType==='touch'||active!=null)return
+  active=e.pointerId
+  pad.focus({preventScroll:true})
+  pad.setPointerCapture(active)
+  ctx.beginPath()
+  ctx.moveTo(e.offsetX,e.offsetY)
+  ctx.lineWidth=2.6
+  ctx.lineCap=ctx.lineJoin='round'
+  ctx.strokeStyle='#8364d7'
+  report('试写开始 '+e.pointerType)
+})
+pad.addEventListener('pointermove',e=>{
+  if(e.pointerId!==active)return
+  ctx.lineTo(e.offsetX,e.offsetY)
+  ctx.stroke()
+  ctx.beginPath()
+  ctx.moveTo(e.offsetX,e.offsetY)
+})
+for(const type of ['pointerup','pointercancel','lostpointercapture'])pad.addEventListener(type,e=>{
+  if(e.pointerId!==active)return
+  active=null
+  report('试写结束 '+type)
+})
+for(const type of ['touchstart','touchmove','touchend'])pad.addEventListener(type,e=>e.preventDefault(),{passive:false})
+assist.onchange=()=>report('A 主动聚焦 '+(assist.checked?'开':'关'))
+for(const type of ['pointerdown','pointerup','pointercancel','focus','blur','click','input','compositionstart','compositionend']){
+  field.addEventListener(type,e=>{
+    report('A '+type+' '+(e.pointerType||'')+' focus='+(document.activeElement===field))
+    if(type==='pointerup' && assist.checked && e.pointerType==='touch' && e.isPrimary && field!==document.activeElement && document.elementFromPoint(e.clientX,e.clientY)===field) field.focus()
+  })
+}
+window.visualViewport?.addEventListener('resize',()=>report('Web 高度 '+Math.round(visualViewport.height)))
+report('A 就绪 · 主动聚焦开')
+</script>
+</body>
 </html>

@@ -1,8 +1,8 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.cardinalnotes.app',
-  appName: 'Cardinal Notes',
+  appId: 'com.cardinalnotes.scribblelab',
+  appName: 'Scribble Lab',
   webDir: 'dist'
 };
 
