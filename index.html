@@ -3,16 +3,18 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Scribble Lab</title>
+<title>Scribble Lab 2</title>
 <style>
 :root {color-scheme:light dark; font: 15px -apple-system, system-ui; color:#272440}
 body {margin:0; padding: 2px 3px}
 canvas,input[type=text] {display:block; box-sizing:border-box; width:100%; border:1px solid #9694ab88; border-radius:10px; outline:none}
-canvas {height:104px; touch-action:none; -webkit-user-select:none; -webkit-touch-callout:none; background:#8380c009}
+canvas {height:90px; touch-action:none; -webkit-user-select:none; -webkit-touch-callout:none; background:#8380c009}
 input[type=text] {height:45px;padding:0 12px;font-size:17px;background:transparent;color:inherit}
 input:focus {border-color:#7661c4; box-shadow:0 0 0 2px #7661c426}
 header {display:flex;align-items:center;justify-content:space-between;margin:9px 0 6px}
 button {border:0;background:none;color:#7560c8;font:inherit;padding:5px}
+#d {pointer-events:none}
+#d:focus {pointer-events:auto}
 label {display:flex;align-items:center;font-size:13px;gap:6px;min-height:36px}
 input[type=checkbox]{width:19px;height:19px;accent-color:#7560c8}
 @media (prefers-color-scheme:dark) { :root{color:#efedff} button{color:#b4a1ff} }
@@ -21,11 +23,14 @@ input[type=checkbox]{width:19px;height:19px;accent-color:#7560c8}
 <body>
 <canvas tabindex="0" aria-label="Pencil 试写区"></canvas>
 <header><strong>A　HTML · WKWebView</strong><button type="button">清除笔迹</button></header>
-<input type="text" placeholder="用手指轻点，观察键盘" aria-label="HTML 输入框">
+<input id="a" type="text" placeholder="用手指轻点，观察键盘" aria-label="HTML 输入框">
 <label><input type="checkbox" checked>手指抬起时主动聚焦（当前编辑器行为）</label>
+<header><strong>D　原生入口 → HTML</strong></header>
+<input id="d" type="text" tabindex="-1" placeholder="请点下方的「启动 D」" aria-label="D 网页输入框">
 <script>
 const report = message => window.webkit?.messageHandlers?.scribbleLab?.postMessage(message)
-const field = document.querySelector('input[type=text]')
+const field = document.querySelector('#a')
+const destination = document.querySelector('#d')
 const assist = document.querySelector('input[type=checkbox]')
 const pad = document.querySelector('canvas')
 const ctx = pad.getContext('2d')
@@ -67,14 +72,26 @@ for(const type of ['pointerup','pointercancel','lostpointercapture'])pad.addEven
 })
 for(const type of ['touchstart','touchmove','touchend'])pad.addEventListener(type,e=>e.preventDefault(),{passive:false})
 assist.onchange=()=>report('A 主动聚焦 '+(assist.checked?'开':'关'))
-for(const type of ['pointerdown','pointerup','pointercancel','focus','blur','click','input','compositionstart','compositionend']){
-  field.addEventListener(type,e=>{
-    report('A '+type+' '+(e.pointerType||'')+' focus='+(document.activeElement===field))
-    if(type==='pointerup' && assist.checked && e.pointerType==='touch' && e.isPrimary && field!==document.activeElement && document.elementFromPoint(e.clientX,e.clientY)===field) field.focus()
-  })
+function focusName(){
+  if(!document.hasFocus()) return '—'
+  return document.activeElement===field?'A':document.activeElement===destination?'D':'—'
+}
+for(const [name,input] of [['A',field],['D',destination]]){
+  for(const type of ['pointerdown','pointerup','pointercancel','focus','blur','click','input','compositionstart','compositionend']){
+    input.addEventListener(type,e=>{
+      report(name+' '+type+' '+(e.pointerType||'')+' DOM='+focusName())
+      if(input===field && type==='pointerup' && assist.checked && e.pointerType==='touch' && e.isPrimary && field!==document.activeElement && document.elementFromPoint(e.clientX,e.clientY)===field) field.focus()
+    })
+  }
+}
+for(const type of ['focus','blur'])window.addEventListener(type,()=>report('Web '+type+' DOM='+focusName()))
+window.focusD = () => {
+  report('D 调用前 DOM='+focusName())
+  destination.focus({preventScroll:true})
+  return focusName()
 }
 window.visualViewport?.addEventListener('resize',()=>report('Web 高度 '+Math.round(visualViewport.height)))
-report('A 就绪 · 主动聚焦开')
+report('A / D 就绪 · A 主动聚焦开')
 </script>
 </body>
 </html>
