@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Scribble Lab 2</title>
+<title>Scribble Lab 3</title>
 <style>
 :root {color-scheme:light dark; font: 15px -apple-system, system-ui; color:#272440}
 body {margin:0; padding: 2px 3px}
@@ -25,10 +25,14 @@ input[type=checkbox]{width:19px;height:19px;accent-color:#7560c8}
 <header><strong>A　HTML · WKWebView</strong><button type="button">清除笔迹</button></header>
 <input id="a" type="text" placeholder="用手指轻点，观察键盘" aria-label="HTML 输入框">
 <label><input type="checkbox" checked>手指抬起时主动聚焦（当前编辑器行为）</label>
-<header><strong>D　原生入口 → HTML</strong></header>
-<input id="d" type="text" tabindex="-1" placeholder="请点下方的「启动 D」" aria-label="D 网页输入框">
+<header><strong>D / D2　共用 HTML 输入框</strong></header>
+<input id="d" type="text" tabindex="-1" placeholder="请点下方的「启动 D」或「启动 D2」" aria-label="D 网页输入框">
 <script>
-const report = message => window.webkit?.messageHandlers?.scribbleLab?.postMessage(message)
+function report(message){
+  window.webkit?.messageHandlers?.scribbleLab?.postMessage({
+    message, documentFocused: document.hasFocus(), active: activeName()
+  })
+}
 const field = document.querySelector('#a')
 const destination = document.querySelector('#d')
 const assist = document.querySelector('input[type=checkbox]')
@@ -72,26 +76,37 @@ for(const type of ['pointerup','pointercancel','lostpointercapture'])pad.addEven
 })
 for(const type of ['touchstart','touchmove','touchend'])pad.addEventListener(type,e=>e.preventDefault(),{passive:false})
 assist.onchange=()=>report('A 主动聚焦 '+(assist.checked?'开':'关'))
-function focusName(){
-  if(!document.hasFocus()) return '—'
-  return document.activeElement===field?'A':document.activeElement===destination?'D':'—'
+function activeName(){
+  const el = document.activeElement
+  if(el===field) return 'A'
+  if(el===destination) return 'D'
+  if(el===pad) return 'pad'
+  if(el===assist) return 'switch'
+  return el?.tagName ?? '—'
 }
 for(const [name,input] of [['A',field],['D',destination]]){
   for(const type of ['pointerdown','pointerup','pointercancel','focus','blur','click','input','compositionstart','compositionend']){
     input.addEventListener(type,e=>{
-      report(name+' '+type+' '+(e.pointerType||'')+' DOM='+focusName())
+      report(name+' '+type+' '+(e.pointerType||''))
       if(input===field && type==='pointerup' && assist.checked && e.pointerType==='touch' && e.isPrimary && field!==document.activeElement && document.elementFromPoint(e.clientX,e.clientY)===field) field.focus()
     })
   }
 }
-for(const type of ['focus','blur'])window.addEventListener(type,()=>report('Web '+type+' DOM='+focusName()))
-window.focusD = () => {
-  report('D 调用前 DOM='+focusName())
+for(const type of ['focus','blur'])window.addEventListener(type,()=>report('Web '+type))
+let latestTrial
+window.focusD = trial => {
+  latestTrial = trial
+  report(trial+' focus() 前')
   destination.focus({preventScroll:true})
-  return focusName()
+  report(trial+' focus() 后')
+  // Only observe. Do not retry focus or perform additional native script calls.
+  for(const ms of [100, 600, 1800]){
+    setTimeout(()=>{ if(trial===latestTrial) report(trial+' +'+ms+'ms') }, ms)
+  }
+  return 'doc='+Number(document.hasFocus())+' DOM='+activeName()
 }
 window.visualViewport?.addEventListener('resize',()=>report('Web 高度 '+Math.round(visualViewport.height)))
-report('A / D 就绪 · A 主动聚焦开')
+report('A / D / D2 就绪 · A 主动聚焦开')
 </script>
 </body>
 </html>

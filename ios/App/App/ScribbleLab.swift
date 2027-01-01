@@ -18,8 +18,12 @@ final class LabWindow: UIWindow {
 private final class LogBridge: NSObject, WKScriptMessageHandler {
     weak var owner: ScribbleLab?
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame, let line = message.body as? String else { return }
-        owner?.record(String(line.prefix(96)))
+        guard message.frameInfo.isMainFrame,
+              let data = message.body as? [String: Any],
+              let line = data["message"] as? String,
+              let focused = data["documentFocused"] as? Bool,
+              let active = data["active"] as? String else { return }
+        owner?.webEvent(String(line.prefix(96)), focused, String(active.prefix(16)))
     }
 }
 
@@ -38,7 +42,13 @@ final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UIText
     private var keyboard = "尚无通知"
     private var wide: NSLayoutConstraint!
     private var compact: NSLayoutConstraint!
-    private var webFocus = "—"
+    private var documentFocus = "?"
+    private var activeElement = "?"
+    private var trialNumber = 0
+    private var webFocus: String {
+        documentFocus == "1" && ["A", "D"].contains(activeElement) ? activeElement : "—"
+    }
+    private lazy var launchD2 = button("启动 D2", #selector(focusD2))
     private lazy var launchD = button("启动 D", #selector(focusD))
     private lazy var control = button("原生对照", #selector(controlTap))
     private var sampleID = 0
@@ -94,10 +104,10 @@ final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UIText
         compact = scroll.heightAnchor.constraint(equalTo: columns.heightAnchor, multiplier: 0.59)
         layout(for: view.bounds.width)
 
-        let title = label("Scribble Lab 2", 22, bold: true)
+        let title = label("Scribble Lab 3", 22, bold: true)
         title.textAlignment = .center
         form.addArrangedSubview(title)
-        let instructions = label("每轮先用 Pencil 试写，再用手指点 A 或「启动 D」。若只出现小工具栏，点「原生对照」后等待 3 秒。", 14)
+        let instructions = label("每轮先收起键盘，用 Pencil 试写后直接用手指点一次「启动 D」或「启动 D2」。等待 3 秒，期间不要再点屏幕。", 14)
         instructions.textColor = .secondaryLabel
         form.addArrangedSubview(instructions)
 
@@ -112,12 +122,18 @@ final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UIText
         form.addArrangedSubview(web.view)
         web.view.heightAnchor.constraint(equalToConstant: 315).isActive = true
         web.didMove(toParent: self)
-        launchD.backgroundColor = .systemIndigo
-        launchD.setTitleColor(.white, for: .normal)
+        for entry in [launchD, launchD2] {
+            entry.backgroundColor = .systemIndigo
+            entry.setTitleColor(.white, for: .normal)
+            entry.layer.cornerRadius = 10
+        }
         control.backgroundColor = .tertiarySystemFill
-        launchD.layer.cornerRadius = 10
         control.layer.cornerRadius = 10
-        let experiments = UIStackView(arrangedSubviews: [launchD, control, button("收起键盘", #selector(dismissKeyboard))])
+        let experiments = UIStackView(arrangedSubviews: [launchD, launchD2, control, button("收起键盘", #selector(dismissKeyboard))])
+        for case let entry as UIButton in experiments.arrangedSubviews {
+            entry.titleLabel?.adjustsFontSizeToFitWidth = true
+            entry.titleLabel?.minimumScaleFactor = 0.75
+        }
         experiments.distribution = .fillEqually
         experiments.spacing = 6
         form.addArrangedSubview(experiments)
@@ -184,7 +200,7 @@ final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UIText
 
     func observe(_ touch: UITouch) {
         let source = touch.type == .pencil ? "Pencil" : touch.type == .direct ? "手指" : "指针"
-        let areas: [(UIView, String)] = [(launchD, "D 原生入口"), (control, "原生对照"),
+        let areas: [(UIView, String)] = [(launchD, "D 原生入口"), (launchD2, "D2 原生入口"), (control, "原生对照"),
                                         (normal, "B"), (blocked, "C"), (web.view, "Web")]
         let hit = areas.first { touch.view?.isDescendant(of: $0.0) == true }?.1 ?? "其他区域"
         record(source + " ↓ " + hit)
@@ -211,13 +227,24 @@ final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UIText
         }
     }
 
-    @objc private func focusD() {
-        record("D 原生 touchUpInside → 请求网页聚焦")
-        web.webView?.evaluateJavaScript("window.focusD()") { [weak self] result, error in
+    @objc private func focusD() { runTrial(activateWebView: false) }
+    @objc private func focusD2() { runTrial(activateWebView: true) }
+
+    private func runTrial(activateWebView: Bool) {
+        guard let view = web.webView else { record("WebView 未就绪"); return }
+        trialNumber += 1
+        let id = (activateWebView ? "D2" : "D") + "#\(trialNumber)"
+        record("\(id) touchUpInside")
+        if activateWebView {
+            let accepted = view.becomeFirstResponder()
+            record("\(id) becomeFirstResponder() → \(accepted)")
+        }
+        record("\(id) 请求网页聚焦")
+        view.evaluateJavaScript("window.focusD('\(id)')") { [weak self] result, error in
             if let error = error {
-                self?.record("D 脚本调用失败 code=\((error as NSError).code)")
+                self?.record("\(id) 脚本调用失败 code=\((error as NSError).code)")
             } else {
-                self?.record("D 调用返回 DOM=" + (result as? String ?? "?"))
+                self?.record("\(id) JS 返回 " + (result as? String ?? "?"))
             }
         }
     }
@@ -267,23 +294,28 @@ final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UIText
         }
     }
 
+    func webEvent(_ event: String, _ focused: Bool, _ element: String) {
+        documentFocus = focused ? "1" : "0"
+        activeElement = element
+        record(event)
+    }
+
+    private var webState: String {
+        let responder = web.webView?.isFirstResponder == true
+        return "WK=\(responder ? 1 : 0) doc=\(documentFocus) DOM=\(activeElement)"
+    }
+
     func record(_ event: String) {
-        if event.hasSuffix(" DOM=A") { webFocus = "A" }
-        if event.hasSuffix(" DOM=D") { webFocus = "D" }
-        if event.hasSuffix(" DOM=—") { webFocus = "—" }
-        if event.hasPrefix("A blur ") || event.hasPrefix("D blur ") || event.hasPrefix("Web blur ") {
-            webFocus = "—"
-        }
         let elapsed = String(format: "%07.3f", ProcessInfo.processInfo.systemUptime - started)
         let pencil = UIScribbleInteraction.isPencilInputExpected
-        lines.append("\(elapsed)  P\(pencil ? 1 : 0)  [\(focus)]  \(event)")
+        lines.append("\(elapsed)  P\(pencil ? 1 : 0)  [\(focus)] \(webState)  \(event)")
         if lines.count > 1000 { lines.removeFirst() }
         guard !pendingRefresh else { return }
         pendingRefresh = true
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.pendingRefresh = false
-            self.status.text = "焦点 \(self.focus)   ·   Pencil 预期 \(UIScribbleInteraction.isPencilInputExpected ? "是" : "否")\n键盘 \(self.keyboard)"
+            self.status.text = "焦点 \(self.focus)   ·   Pencil 预期 \(UIScribbleInteraction.isPencilInputExpected ? "是" : "否")\n\(self.webState)\n键盘 \(self.keyboard)"
             self.logView.text = self.lines.reversed().joined(separator: "\n")
             self.logView.setContentOffset(.zero, animated: false)
         }
@@ -295,7 +327,7 @@ final class ScribbleLab: UIViewController, UIScribbleInteractionDelegate, UIText
         record("手动收起")
     }
     @objc private func copyLog() {
-        UIPasteboard.general.string = "Scribble Lab 2 · \(UIDevice.current.model) · iPadOS \(UIDevice.current.systemVersion)\n" + lines.joined(separator: "\n")
+        UIPasteboard.general.string = "Scribble Lab 3 · \(UIDevice.current.model) · iPadOS \(UIDevice.current.systemVersion)\nWK=WebView.isFirstResponder · doc=document.hasFocus · DOM=activeElement（网页状态取最近一次上报，D 和 D2 共用 DOM=D）\n" + lines.joined(separator: "\n")
         record("已复制日志")
     }
     @objc private func clearLog() {
