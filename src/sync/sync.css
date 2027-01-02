@@ -25,6 +25,7 @@
   background: var(--focus);
 }
 .lan-dialog {
+  background: var(--surface);
   color: var(--ink);
   width: min(400px, 80vw);
   padding: 22px;
@@ -59,7 +60,7 @@
 .lan-dialog textarea {
   font: inherit;
   border: 1px solid var(--line);
-  background: white;
+  background: var(--surface);
   color: inherit;
   padding: 8px 12px;
   border-radius: 8px;
@@ -67,7 +68,7 @@
   cursor: pointer;
 }
 .lan-dialog button.primary {
-  background: var(--accent);
+  background: var(--solid);
   color: white;
 }
 .lan-dialog input,

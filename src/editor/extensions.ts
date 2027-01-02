@@ -8,6 +8,7 @@ export interface PointerSample extends Point {
   tiltY?: number
   time: number
   shiftKey: boolean
+  interrupted?: boolean
 }
 
 export interface InkStyle {
@@ -60,6 +61,7 @@ export interface ToolContext {
   readonly inkAlgorithm: InkAlgorithm
   preview(draft: Draft | null): void
   add(draft: Draft): void
+  scrub?(samples: PointerSample[]): string[]
   hit(point: Point): string | undefined
   erase(id: string): void
 }

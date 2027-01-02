@@ -1540,6 +1540,7 @@ export class NoteEditor {
         },
         preview: draft => this.setPreview(draft),
         add: draft => { additions.push(this.makeObject(draft)) },
+        scrub: points => this.scrubHits(points),
         hit: point => this.hitForErase(point),
         erase: id => {
           const entry = this.nodes.get(id)
@@ -1559,6 +1560,43 @@ export class NoteEditor {
       end: point => finish(bounded(point)),
       cancel: () => finish(),
     }
+  }
+
+  // Test the retained paths, including overlapping strokes and transformed
+  // objects, independently of selection filters, stacking and the eraser size.
+  private scrubHits(points: PointerSample[]) {
+    const ctx = document.createElement('canvas').getContext('2d')
+    if (!ctx) return []
+    ctx.lineCap = ctx.lineJoin = 'round'
+    const step = 1.5 / this.viewport.zoom
+    const trace: Point[] = [points[0]]
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity
+    for (const [i, p] of points.entries()) {
+      left = Math.min(left,p.x)
+      right = Math.max(right,p.x)
+      top = Math.min(top,p.y)
+      bottom = Math.max(bottom,p.y)
+      if (!i) continue
+      const a = points[i-1]
+      const n = Math.ceil(Math.hypot(p.x-a.x,p.y-a.y)/step)
+      for (let k=1; k<=n; k++) trace.push({ x:a.x+(p.x-a.x)*k/n, y:a.y+(p.y-a.y)*k/n })
+    }
+    const ids: string[] = []
+    this.app.tree.updateLayout()
+    for (const {object, node} of this.nodes.values()) {
+      if (object.type !== 'ink' || !node.visible || !object.data.opacity) continue
+      const b = node.getBounds('stroke', 'local')
+      if (b.x > right+step || b.y > bottom+step || b.x+b.width < left-step || b.y+b.height < top-step) continue
+      const path = new Path2D(String(object.data.path))
+      const t = object.transform
+      const width = Number(object.data.strokeWidth)
+      if (width) ctx.lineWidth = width + 2*step/Math.max(Math.abs(t.scaleX),Math.abs(t.scaleY))
+      if (trace.some(point => {
+        const p = local(t, point)
+        return width ? ctx.isPointInStroke(path,p.x,p.y) : ctx.isPointInPath(path,p.x,p.y)
+      })) ids.push(object.id)
+    }
+    return ids
   }
 
   private hitForErase(point: Point) {

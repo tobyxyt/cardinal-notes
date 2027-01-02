@@ -256,7 +256,7 @@ export function attachInput(host: HTMLElement, target: InputTarget) {
     }
     const end = up ? sample(up) : current.inkEnd
     if (cancelled || !end) current.gesture?.cancel?.()
-    else current.gesture?.end(end)
+    else current.gesture?.end(up ? end : { ...end, interrupted: true })
   }
 
   host.addEventListener('pointerdown', event => {

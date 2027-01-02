@@ -1,3 +1,4 @@
+import { distance, holdMs, isScrub, straighten } from './ink/gestures.js'
 import { shapes, equalSides, limitRadius, type ShapeData } from './geometry.js'
 import type { DrawingTool, Draft, InkStyle, PointerSample } from './extensions.js'
 import type { Point } from './document.js'
@@ -58,7 +59,17 @@ function ink(mode: InkStyle['mode']): DrawingTool {
       style.nib = ctx.nib ?? 'fountain'
       const local = (p: PointerSample) => ({...p, x:p.x-start.x, y:p.y-start.y})
       const points = [local(start)]
-      const live = ctx.liveInk?.(style)
+      let live = ctx.liveInk?.(style)
+      const zoom = style.zoom
+      let anchor = points[0]
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let straight: PointerSample[] | undefined
+      function replay(samples: PointerSample[]) {
+        live = ctx.liveInk?.(style)
+        if (live) live.append(samples)
+        else ctx.preview({type:'ink',transform:start,data:{...algorithm.build(samples,style,false),
+          color:style.color,opacity:style.opacity,algorithm:algorithm.id}})
+      }
       // Diagnostic observers also receive all builds. Normal drawing only
       // converts to a retained Leafer object once, on release.
       function preview(batch: PointerSample[]) {
@@ -74,11 +85,42 @@ function ink(mode: InkStyle['mode']): DrawingTool {
         move(batch) {
           const next = batch.map(local)
           points.push(...next)
-          preview(next)
+          if (next.some(p => distance(p, anchor) * zoom > 4)) {
+            anchor = points.at(-1)!
+            clearTimeout(timer)
+            timer = setTimeout(() => {
+              straight = straighten(points, zoom)
+              if (straight) replay(straight)
+            }, holdMs)
+            if (straight) {
+              straight = undefined
+              replay(points)
+              return
+            }
+          }
+          if (!straight) preview(next)
         },
+        cancel() { clearTimeout(timer) },
         end(up) {
-          points.push(local(up))
-          ctx.add({type:'ink',transform:start,data:{...algorithm.build(points,style,true),
+          clearTimeout(timer)
+          const last = local(up)
+          if (straight && !up.interrupted && distance(last, anchor)*zoom <= 6) {
+            const tip = straight.at(-1)!
+            for (let i = straight.length; i < points.length; i++)
+              straight.push({ ...points[i], x: tip.x, y: tip.y })
+            straight.push({ ...last, x: tip.x, y: tip.y })
+          } else {
+            straight = undefined
+            points.push(last)
+            if (!up.interrupted && mode === 'pen' && ctx.scrub && isScrub(points, zoom)) {
+              const ids = ctx.scrub(points.map(p => ({ ...p, x:p.x+start.x, y:p.y+start.y })))
+              if (ids.length) {
+                ids.forEach(ctx.erase)
+                return
+              }
+            }
+          }
+          ctx.add({type:'ink',transform:start,data:{...algorithm.build(straight ?? points,style,true),
             color:style.color,opacity:style.opacity,algorithm:algorithm.id}})
         }
       }

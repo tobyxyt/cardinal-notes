@@ -1465,8 +1465,11 @@ async function verifyPaperSizes(browser, origin) {
     await expect.poll(() => gear.evaluate(node => node.getBoundingClientRect().bottom <=
       document.querySelector('.card-main-tools').getBoundingClientRect().top)).toBe(true)
     await menuButton(page,'right').tap()
+    await expect(picker(page).getByRole('searchbox')).toHaveCSS('background-color','rgb(36, 37, 46)')
+    await expect(picker(page).getByRole('searchbox')).toHaveCSS('color','rgb(241, 241, 248)')
+    await page.emulateMedia({ colorScheme: 'light' })
     await expect(picker(page).getByRole('searchbox')).toHaveCSS('background-color','rgb(255, 255, 255)')
-    console.log('Paper presets, orientation, persistence, content protection, toolbar clearance and light search passed.')
+    console.log('Paper presets, orientation, persistence, content protection, toolbar clearance and themed search passed.')
   } finally { await page.close() }
 }
 
@@ -2748,9 +2751,12 @@ async function verifyCardUi(browser, origin) {
     await options.getByRole('button', { name: '紫色' }).click()
     await draw(280, 140)
     expect((await snapshot()).document.objects.at(-1).data).toMatchObject({ strokeColor: '#655ab0', strokeWidth: 3.5 })
-    await tool('撤销').click()
+    const history = page.getByRole('group', {name:'画布历史'})
+    await expect(tool('撤销')).toHaveCount(0)
+    await expect(tool('重做')).toHaveCount(0)
+    await history.getByRole('button', {name:'撤销'}).click()
     expect((await snapshot()).document.objects.map(o => o.data.nib)).toEqual(['fountain', 'ballpoint'])
-    await tool('重做').click()
+    await history.getByRole('button', {name:'重做'}).click()
     await tool('选择').click()
     await expect(options).toHaveCount(0)
     const hover = () => surface.evaluate(({ noteEditor: e }) => e.app.editor.hoverTarget?.tag ?? null)

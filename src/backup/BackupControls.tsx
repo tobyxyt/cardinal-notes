@@ -1,3 +1,4 @@
+import { ThemeSetting } from '../theme'
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { CARD_LIST_KEY } from '../cards/cardStorage'
@@ -98,6 +99,7 @@ export default function BackupControls({ disabled, captureCanvases, setBusy, set
         <WorkspaceIcon name="more" />
       </button>
       <div className="workspace-menu" id="workspace-actions" ref={menu} popover="auto" role="group" aria-label="备份操作">
+        <ThemeSetting />
         <button type="button" onClick={() => { menu.current?.hidePopover(); input.current?.click() }}>
           <WorkspaceIcon name="import" /> 导入备份
         </button>

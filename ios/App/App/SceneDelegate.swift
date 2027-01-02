@@ -31,11 +31,20 @@ private final class NotesBridgeController: CAPBridgeViewController {
         bridge?.registerPluginInstance(CardinalLAN())
         guard UIDevice.current.userInterfaceIdiom == .pad, let webView = webView else { return }
         let scripts = webView.configuration.userContentController
+        scripts.add(ThemeBridge(), name: "cardinalTheme")
         scripts.add(FieldBridge(webView), name: "cardinalFields")
         scripts.addScriptMessageHandler(PaperDisplay(), contentWorld: .page, name: "cardinalPaperDisplay")
         if #available(iOS 16.0, *) {
             scripts.addScriptMessageHandler(PasteBridge(webView), contentWorld: .page, name: "cardinalPaste")
         }
+    }
+}
+
+private final class ThemeBridge: NSObject, WKScriptMessageHandler {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let mode = message.body as? String else { return }
+        let style: UIUserInterfaceStyle = mode == "dark" ? .dark : (mode == "light" ? .light : .unspecified)
+        message.webView?.window?.overrideUserInterfaceStyle = style
     }
 }
 
@@ -275,10 +284,8 @@ private final class PasteEntry: UIView {
             [UTType.text.identifier, UTType.image.identifier, UTType.url.identifier])
         let config = UIPasteControl.Configuration()
         config.displayMode = label ? .labelOnly : .iconOnly
-        // Match the light Card toolbar even when iPadOS is in dark mode.
-        overrideUserInterfaceStyle = .light
-        config.baseBackgroundColor = .white
-        config.baseForegroundColor = UIColor(red: 87/255, green: 92/255, blue: 109/255, alpha: 1)
+        config.baseBackgroundColor = .clear
+        config.baseForegroundColor = .label
         let control = UIPasteControl(configuration: config)
         control.target = self
         control.frame = bounds

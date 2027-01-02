@@ -193,10 +193,8 @@ export default function CardToolbar({ editor, open, canInsertPdf, insert, adjust
           onClick={() => { setChoosing(false); setLinkId(null); setInserting(value => !value) }}>
           <WorkspaceIcon name="insert" />
         </button>
-        <div className="card-history">
+        <div className="card-paste">
           <span className="card-divider" />
-          <button className="tool-button" title="撤销" aria-label="撤销" disabled={!state.canUndo} onClick={() => editor.undo()}>↶</button>
-          <button className="tool-button" title="重做" aria-label="重做" disabled={!state.canRedo} onClick={() => editor.redo()}>↷</button>
           <button className="tool-button" title="粘贴 (Ctrl+V)" aria-label="粘贴" data-paste="icon"
             ref={pasteTarget(payload => void editor.pasteFromClipboard(undefined, payload))} onClick={() => void editor.pasteFromClipboard()}>
             <WorkspaceIcon name="paste" />

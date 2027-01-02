@@ -1,3 +1,4 @@
+import { ThemeSetting } from '../theme'
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
 import type { NoteEditor, Paper } from '../editor'
 import { backgrounds, defaultSpacing, type PaperBackground, type Pattern } from '../editor/document'
@@ -54,7 +55,7 @@ function PatternSpacing({ kind, editor, paper }: { kind: Pattern; editor: NoteEd
 }
 
 export default function PaperControls({ editor }: { editor: NoteEditor }) {
-  const { paper, snapping, preferences, tool, viewport: { x, y, zoom }, objectCount } = useSyncExternalStore(editor.subscribe, editor.getSnapshot)
+  const { canUndo, canRedo, paper, snapping, preferences, tool, viewport: { x, y, zoom }, objectCount } = useSyncExternalStore(editor.subscribe, editor.getSnapshot)
   const scale = usePaperScale()
   const [tooSmall, setTooSmall] = useState(false)
   const landscape = paper.width > paper.height
@@ -240,6 +241,14 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
         onClick={() => editor.zoomBy(scale.factor / zoom)}>{Math.max(1, Math.round(zoom / scale.factor * 100))}%</button>
       <button className="tool-button" aria-label="放大画布" onClick={() => editor.zoomBy(1.25)}><WorkspaceIcon name="plus" /></button>
     </div>
+    <div className="card-zoom card-history" role="group" aria-label="画布历史">
+      <button className="tool-button" title="撤销" aria-label="撤销" disabled={!canUndo} onClick={() => editor.undo()}>
+        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a6 6 0 0 1 6 6v2" /></svg>
+      </button>
+      <button className="tool-button" title="重做" aria-label="重做" disabled={!canRedo} onClick={() => editor.redo()}>
+        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 5 5-5 5m5-5H10a6 6 0 0 0-6 6v2" /></svg>
+      </button>
+    </div>
     <div className="card-zoom canvas-settings" ref={menu}>
       <button className="tool-button" title="画布设置" aria-label="画布设置" aria-expanded={open} onClick={() => setOpen(!open)}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
@@ -328,6 +337,7 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
               <button key={step} aria-pressed={snapping.step === step} onClick={() => editor.setSnapping({ step })}>{step}°</button>)}</div>
           </fieldset>
         </section>}
+        <ThemeSetting />
       </div>}
     </div>
   </>

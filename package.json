@@ -15,6 +15,7 @@
     "test:lan": "node tests/lan-browser.mjs",
     "lan": "node scripts/start-lan.mjs",
     "prelan": "node scripts/prepare-pdf-assets.mjs",
+    "test:ink": "node tests/ink-gestures.mjs",
     "test:live": "node tests/live-browser.mjs"
   },
   "dependencies": {

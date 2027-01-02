@@ -11,7 +11,7 @@
 .library-page ul { margin: 0; list-style: none; padding: 0; }
 .library-page p { margin: 8px 16px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .library-page > p { max-height: 10vh; overflow: auto; }
-.library-page [role=alert], .library-page .danger { color: #a43349; }
+.library-page [role=alert], .library-page .danger { color: var(--danger); }
 .library-page button:disabled { opacity: .5; cursor: default; }
 .library-toolbar, .library-form, .library-page header, .library-page dialog label {
   display: flex;
@@ -36,7 +36,7 @@
 }
 .library-toolbar input { max-width: 380px; margin-right: auto; }
 .library-page .text-button svg { width: 17px; height: 17px; }
-.library-page .primary-tool { background: var(--accent); color: white; }
+.library-page .primary-tool { background: var(--solid); color: white; }
 .library-page .primary-tool:hover:enabled { background: #3e386f; color: white; }
 .resource-tree, .resource-folder {
   box-sizing: border-box;
@@ -97,7 +97,7 @@
 .resource-grid .resource-open > :first-child { grid-column: 1/-1; place-self: center; }
 .resource-grid .resource-open span { padding-left: 6px; font-weight: 550; }
 .resource-grid .resource-open small { padding-right: 6px; font-size: 11px; }
-.resource-grid [data-kind=folder] { --tile: #f0eef9; }
+.resource-grid [data-kind=folder] { --tile: var(--folder-tile, #f0eef9); }
 .resource-grid [data-kind=pdf] small { color: #994154; }
 .resource-grid .resource-open svg { width: 72px; height: 72px; stroke-width: 1; color: #8679bc; fill: #d3cbf2; }
 .resource-grid canvas { background: white; max-height: 106px; max-width: 80%; box-shadow: 0 2px 6px #28203a22; }
@@ -105,6 +105,7 @@
 .resource-grid .resource-row:hover { --tile: #e6e5f2; }
 .library-page .resource-empty { margin: 12vh auto; text-align: center; }
 .library-page dialog {
+  background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -136,7 +137,7 @@
   gap: 5px;
   padding: 6px 12px;
   color: var(--accent);
-  background: #f5f4fb;
+  background: var(--action-bar, #f5f4fb);
   border-bottom: 1px solid var(--line);
 }
 .library-actions span { font-size: 13px; margin-inline: 5px; }
@@ -157,7 +158,7 @@
 }
 .resource-drag-preview {
   position: fixed; top: 0; left: 0; z-index: 99; pointer-events: none;
-  padding: 8px 14px; border-radius: 10px; background: var(--accent); color: white;
+  padding: 8px 14px; border-radius: 10px; background: var(--solid); color: white;
   box-shadow: 0 4px 14px #24273538; max-width: min(260px, 72vw);
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
@@ -186,7 +187,7 @@
 }
 .library-page[data-multi] .resource-open[aria-pressed=true]::before {
   content: '✓';
-  background: var(--accent);
+  background: var(--solid);
   border-color: var(--accent);
   color: white;
 }
@@ -247,9 +248,21 @@
   touch-action: manipulation;
 }
 .resource-menu button:hover, .resource-menu button:focus-visible { background: var(--selected); }
-.resource-menu button.danger:hover { background: #fae9ec; }
+.resource-menu button.danger:hover { background: var(--danger-bg); }
 .resource-menu button svg { width: 17px; flex: none; }
 .resource-row { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 @media (hover: hover) and (pointer: fine) {
   .resource-row:not(:hover):not(:focus-within) .resource-more { opacity: 0; }
 }
+
+:root[data-theme=dark] .library-page { --action-bar: var(--chrome); --folder-tile: #302c40; }
+:root[data-theme=dark] .resource-grid { --tile: var(--chrome); }
+:root[data-theme=dark] .resource-grid .resource-row:hover { --tile: var(--hover); }
+:root[data-theme=dark] .library-page .resource-row:has(> [aria-pressed=true]),
+:root[data-theme=dark] .library-page [data-over] { --tile: var(--selected); }
+:root[data-theme=dark] .resource-grid .tool-button { background: var(--surface); }
+:root[data-theme=dark] .library-page [data-kind=pdf] :is(.resource-open svg, small) { color: #ff9eae; }
+:root[data-theme=dark] .library-page [data-kind=card] .resource-open svg { color: #82dad4; }
+:root[data-theme=dark] .library-page [data-kind=folder] .resource-open svg { color: var(--accent); fill: var(--selected); }
+:root[data-theme=dark] .library-actions .text-button:not(.primary-tool) { background: var(--selected); }
+:root[data-theme=dark] .library-actions .text-button:not(.primary-tool):hover { background: var(--hover); }

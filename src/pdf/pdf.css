@@ -48,7 +48,7 @@
 }
 
 .primary-tool {
-  background: var(--accent);
+  background: var(--solid);
   color: white;
 }
 
@@ -69,9 +69,10 @@
 
 .pdf-scroll-area {
   position: relative;
-  background: #e9eaf0;
+  background: var(--desk);
 }
 
+.pdf-scroll .page { color-scheme: light; }
 .pdf-scroll {
   position: absolute;
   inset: 0;
@@ -189,7 +190,7 @@
   padding: 6px;
   border: 1px solid var(--focus);
   border-radius: 4px;
-  background: white;
+  background: var(--surface);
 }
 
 .pdf-history-choices button {
