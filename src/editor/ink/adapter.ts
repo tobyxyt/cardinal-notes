@@ -1,3 +1,4 @@
+import { markerBlend, markerOpacity, paperColor } from '../appearance.js'
 import type { IUI } from 'leafer-ui'
 import type { InkAlgorithm, InkGeometry, InkStyle, PointerSample } from '../extensions.js'
 import type { Viewport } from '../input.js'
@@ -94,7 +95,7 @@ function paintMarker(c: CanvasRenderingContext2D, node: IUI, draw: (ctx: CanvasR
   c.save()
   c.resetTransform()
   // Blend the already clipped mask once, without an outer Leafer copy.
-  c.globalCompositeOperation = 'multiply'
+  c.globalCompositeOperation = markerBlend()
   for (let x = left; x < right; x += edge) for (let y = top; y < bottom; y += edge) {
     const w = Math.min(edge, right-x), h = Math.min(edge, bottom-y)
     mask.resetTransform()
@@ -116,6 +117,7 @@ export function paintPencil(node:IUI,data:StrokeData & {color:string;algorithm?:
   // used for physical filtering exactly once, including on imported strokes.
   node.__draw = canvas => {
     const c=canvas.context as unknown as CanvasRenderingContext2D
+    o.color = paperColor(data.color, data.nib === 'highlighter')
     function draw(ctx: CanvasRenderingContext2D) {
       ctx.save()
       ctx.scale(1/data.zoom, 1/data.zoom)
@@ -186,7 +188,9 @@ export class PencilLayer {
     const w=Math.round(this.host.clientWidth*ratio), h=Math.round(this.host.clientHeight*ratio)
     if(c.width!==w || c.height!==h){c.width=w;c.height=h}
     const context=c.getContext('2d',{desynchronized:!navigator.platform.startsWith('Win')})!
-    const zoom=view.zoom, o=options(nibFor(style),style.size,zoom,style.color)
+    const marker = style.mode === 'highlighter'
+    c.style.mixBlendMode = marker && markerBlend() === 'screen' ? 'screen' : 'normal'
+    const zoom=view.zoom, o=options(nibFor(style),style.size,zoom,paperColor(style.color, marker))
     const engine=new CardinalInkEngine()
     this.clear()
     c.hidden=false
@@ -218,7 +222,11 @@ export class PencilLayer {
     }
     return {append: (batch:PointerSample[]) => {
       const points=batch.map(p=>raw(p,zoom))
-      if(first){engine.begin(points.shift()!,o,tip ? undefined : context);first=false}
+      if(first){
+        engine.begin(points.shift()!,o,tip ? undefined : context)
+        if(marker) c.style.opacity = String(markerOpacity(style.opacity))
+        first=false
+      }
       if(points.length) engine.append(points,o,tip ? undefined : context)
       if(tip) {
         end = engine.preview(tip,o)

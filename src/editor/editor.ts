@@ -1,3 +1,4 @@
+import { darkPaper, watchPaper } from './appearance.js'
 import { claimText, locksFor, watchLocks } from '../sync/textLocks.js'
 import { startLasso } from './lasso.js'
 import { category, readPreferences, savePreferences, type Preferences, type Presets } from './toolPreferences.js'
@@ -20,7 +21,7 @@ import type { NoteDocument, NoteObject, ObjectData, Paper, Point, Transform } fr
 import type { DrawingTool, Draft, InkAlgorithm, ObjectDefinition, PointerSample, ToolGesture } from './extensions.js'
 import { attachInput, zoomAt } from './input.js'
 import type { FingerDrag, Viewport } from './input.js'
-import { arrowSize, bakeTextSize, imageObject, inkObject, isText, textObject, type TextData } from './objects.js'
+import { arrowSize, bakeTextSize, imageObject, inkObject, inkPaint, type InkData, isText, textObject, type TextData } from './objects.js'
 import { builtInTools } from './tools.js'
 
 export interface EditorOptions {
@@ -122,6 +123,7 @@ export class NoteEditor {
   private preview?: Mounted
   private dirty = new Set<string>()
   private restoreHost: () => void
+  private readonly stopPaper: () => void
   private destroyed = false
   private observer?: EditorObserver
   private readonly clipboardNotice: NonNullable<EditorOptions['clipboardNotice']>
@@ -210,6 +212,17 @@ export class NoteEditor {
       this.previewConnections()
     })
     this.reconcile()
+    const repaint = () => {
+      if (this.paper.parent) this.paper.fill = darkPaper() ? '#20232b' : '#fffefa'
+      for (const { object, node, definition } of this.nodes.values()) {
+        if (object.type === 'ink') node.set(inkPaint(object.data as InkData))
+        else if (isText(object.type) || isGeometry(object.type)) definition?.update?.(node, object)
+      }
+      this.textInput?.repaint()
+      this.tiles.invalidatePaint()
+    }
+    if (this.paper.parent && darkPaper()) this.paper.fill = '#20232b'
+    this.stopPaper = watchPaper(repaint)
     // External objects (PDF regions) still have placeholder bounds at this point.
     this.hasLinks = this.history.current.objects.some(linked)
     this.input = attachInput(host, {
@@ -1189,6 +1202,7 @@ export class NoteEditor {
   destroy() {
     if (this.destroyed) return
     this.destroyed = true
+    this.stopPaper()
     this.stopLocks?.()
     for (const marker of this.lockMarkers) marker.remove()
     this.listeners.clear()

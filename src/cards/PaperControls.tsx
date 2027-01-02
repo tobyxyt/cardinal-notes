@@ -1,4 +1,4 @@
-import { ThemeSetting } from '../theme'
+import { ThemeSetting, useDarkPaper } from '../theme'
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
 import type { NoteEditor, Paper } from '../editor'
 import { backgrounds, defaultSpacing, type PaperBackground, type Pattern } from '../editor/document'
@@ -56,6 +56,7 @@ function PatternSpacing({ kind, editor, paper }: { kind: Pattern; editor: NoteEd
 
 export default function PaperControls({ editor }: { editor: NoteEditor }) {
   const { canUndo, canRedo, paper, snapping, preferences, tool, viewport: { x, y, zoom }, objectCount } = useSyncExternalStore(editor.subscribe, editor.getSnapshot)
+  const dark = useDarkPaper()
   const scale = usePaperScale()
   const [tooSmall, setTooSmall] = useState(false)
   const landscape = paper.width > paper.height
@@ -180,7 +181,7 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
     ctx.rect(x0, y0, x1 - x0, y1 - y0)
     ctx.clip()
     if (background === 'dots') {
-      ctx.fillStyle = '#8888ad50'
+      ctx.fillStyle = dark ? '#babed266' : '#8888ad50'
       for (let pass = 0; pass <= (fade < 1 ? 1 : 0); pass++) {
         ctx.globalAlpha = pass ? fade : 1
         ctx.beginPath()
@@ -196,7 +197,7 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
         ctx.fill()
       }
     } else {
-      ctx.fillStyle = '#8989b023'
+      ctx.fillStyle = dark ? '#a8b6d02b' : '#8989b023'
       for (let j = firstY; j <= lastY; j++) {
         ctx.globalAlpha = j % 2 ? fade : 1
         ctx.fillRect(x0, y + j * step - .5, x1 - x0, 1)
@@ -209,7 +210,7 @@ export default function PaperControls({ editor }: { editor: NoteEditor }) {
       }
     }
     ctx.restore()
-  }, [background, interval, origin, size, x, y, zoom, left, top, width, height])
+  }, [dark, background, interval, origin, size, x, y, zoom, left, top, width, height])
   const midX = clamp((Math.max(0, left) + Math.min(size.width, left + width)) / 2, 30, size.width - 30)
   const midY = clamp((Math.max(0, top) + Math.min(size.height, top + height)) / 2, 70, size.height - 155)
   const positions = {

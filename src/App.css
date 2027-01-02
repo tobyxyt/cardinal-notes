@@ -13,6 +13,7 @@ body {
   --accent: #4d4686;
   --selected: #edeaf8;
   --focus: #655ab0;
+  --paper: #fffefa;
   --desk: #e9e9ef;
   --danger: #942d42;
   --danger-bg: #f6e5ea;
@@ -23,6 +24,7 @@ body {
   color-scheme: dark;
   --surface: #24252e;
   --chrome: #191a21;
+  --paper: #20232b;
   --desk: #101117;
   --ink: #f1f1f8;
   --muted: #c0c2d2;

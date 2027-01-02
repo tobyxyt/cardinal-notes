@@ -266,3 +266,5 @@
 :root[data-theme=dark] .library-page [data-kind=folder] .resource-open svg { color: var(--accent); fill: var(--selected); }
 :root[data-theme=dark] .library-actions .text-button:not(.primary-tool) { background: var(--selected); }
 :root[data-theme=dark] .library-actions .text-button:not(.primary-tool):hover { background: var(--hover); }
+
+.resource-grid [data-kind=card] canvas { background: var(--paper); }

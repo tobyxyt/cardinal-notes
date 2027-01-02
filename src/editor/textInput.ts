@@ -1,3 +1,4 @@
+import { paperColor } from './appearance.js'
 import type { Point, Transform } from './document.js'
 import type { Viewport } from './input.js'
 import type { TextData } from './objects.js'
@@ -37,7 +38,7 @@ export function openText(host: HTMLElement, data: TextData, transform: Transform
   // Use a readable native font size on iOS, then transform to document units.
   const size = Math.max(16, fontSize)
   const ratio = fontSize / size
-  Object.assign(field.style, { color, fontSize: size + 'px', textAlign: align ?? 'left',
+  Object.assign(field.style, { color: paperColor(color), fontSize: size + 'px', textAlign: align ?? 'left',
     width: width ? width / ratio + 'px' : 'max-content' })
   field.textContent = data.text
   function place(v: Viewport) {
@@ -87,5 +88,5 @@ export function openText(host: HTMLElement, data: TextData, transform: Transform
   field.focus({ preventScroll: true })
   const rect = host.getBoundingClientRect()
   caret(field, point && { x: rect.left + point.x, y: rect.top + point.y })
-  return { close, place }
+  return { close, place, repaint: () => { field.style.color = paperColor(color) } }
 }

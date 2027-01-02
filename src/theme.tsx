@@ -1,3 +1,4 @@
+import { darkPaper, paperChange, watchPaper } from './editor/appearance'
 import { useSyncExternalStore } from 'react'
 
 const key = 'cardinal-notes:appearance'
@@ -15,7 +16,10 @@ function read(): Theme {
 let preference = read()
 function apply() {
   const resolved = preference === 'system' ? (system.matches ? 'dark' : 'light') : preference
-  document.documentElement.dataset.theme = resolved
+  if (document.documentElement.dataset.theme !== resolved) {
+    document.documentElement.dataset.theme = resolved
+    window.dispatchEvent(new Event(paperChange))
+  }
   const host = window as Window & { webkit?: { messageHandlers?: { cardinalTheme?: { postMessage(mode: Theme): void } } } }
   host.webkit?.messageHandlers?.cardinalTheme?.postMessage(preference)
   subscribers.forEach(update => update())
@@ -32,6 +36,8 @@ function subscribe(update: () => void) {
   subscribers.add(update)
   return () => { subscribers.delete(update) }
 }
+
+export const useDarkPaper = () => useSyncExternalStore(watchPaper, darkPaper)
 
 export function ThemeSetting() {
   const theme = useSyncExternalStore(subscribe, () => preference)

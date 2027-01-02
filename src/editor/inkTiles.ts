@@ -1,3 +1,4 @@
+import { markerBlend } from './appearance.js'
 import { Creator, LeafBoundsHelper, LeafHelper } from 'leafer-ui'
 import type { IBranch, IUI, ILeaferCanvas, IRenderOptions } from 'leafer-ui'
 import type { NoteObject } from './document.js'
@@ -160,7 +161,7 @@ export class InkTiles {
       let layer = 0, used = 0, pending = false
       let budget = this.writing ? 0 : moving ? 1 : 2
       const deadline = performance.now() + (moving ? 3 : 6)
-      let multiply = false
+      let markerLayer = false
       const flush = () => {
         if (!nodes.length) return
         const batches = collect(grid,layer,nodes,versions)
@@ -169,7 +170,7 @@ export class InkTiles {
         ctx.resetTransform()
         ctx.globalAlpha = 1
         ctx.imageSmoothingEnabled = true
-        ctx.globalCompositeOperation = multiply ? 'multiply' : 'source-over'
+        ctx.globalCompositeOperation = markerLayer ? markerBlend() : 'source-over'
         const entries = [...batches]
         if (progressive) entries.sort((a,b)=>distance(a[1])-distance(b[1]))
         let holes: Path2D | undefined
@@ -224,12 +225,12 @@ export class InkTiles {
         }
         if (!node.__worldOpacity) continue
         const composite = marker && !base
-        if (multiply !== composite) {
+        if (markerLayer !== composite) {
           if (nodes.length) {
             flush()
             layer++
           }
-          multiply = composite
+          markerLayer = composite
         }
         let version = this.ids.get(obj)
         if (!version) this.ids.set(obj, version = ++this.next)
@@ -355,6 +356,12 @@ export class InkTiles {
       this.half.width = this.half.height = 0
       this.half = undefined
     }
+  }
+
+  invalidatePaint() {
+    // Drop cached paint identities, retaining the allocated tile surfaces.
+    this.ids = new WeakMap()
+    this.group.forceRender()
   }
 
   destroy() {

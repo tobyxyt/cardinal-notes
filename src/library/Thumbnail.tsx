@@ -1,3 +1,5 @@
+import { useDarkPaper } from '../theme'
+import { markerBlend, markerOpacity, paperColor } from '../editor/appearance'
 import { useEffect, useRef, useState } from 'react'
 import { readCanvas } from '../cards/canvasPersistence'
 import type { Card } from '../cards/cardStorage'
@@ -21,10 +23,12 @@ async function drawCard(canvas: HTMLCanvasElement, key: string) {
     ctx.translate(t.x, t.y)
     ctx.rotate(t.rotation * Math.PI / 180)
     ctx.scale(t.scaleX, t.scaleY)
-    ctx.fillStyle = ctx.strokeStyle = String(data.color)
+    const marker = type === 'ink' && data.nib === 'highlighter'
+    ctx.fillStyle = ctx.strokeStyle = isGeometry(type) ? String(data.color) : paperColor(String(data.color), marker)
     ctx.lineWidth = Number(data.strokeWidth) || 1
     if (type === 'ink') {
-      ctx.globalAlpha = Number(data.opacity)
+      if (marker) ctx.globalCompositeOperation = markerBlend()
+      ctx.globalAlpha = marker ? markerOpacity(Number(data.opacity)) : Number(data.opacity)
       ctx.lineCap = ctx.lineJoin = 'round'
       const path = new Path2D(String(data.path))
       if (data.strokeWidth) ctx.stroke(path)
@@ -46,7 +50,7 @@ async function drawCard(canvas: HTMLCanvasElement, key: string) {
       data.text.split('\n').forEach((line,i) => ctx.fillText(line, 0, i * size * 1.4))
     } else if (isGeometry(type)) {
       const shape = data as ShapeData
-      ctx.strokeStyle = shape.strokeColor ?? shape.color
+      ctx.strokeStyle = paperColor(shape.strokeColor ?? shape.color)
       ctx.beginPath()
       if (type === 'line') {
         const { control, end } = linePoints(data as LineData)
@@ -84,7 +88,9 @@ let queue = Promise.resolve()
 export default function Thumbnail({ item, card }: { item: LibraryDocument; card?: Card }) {
   const ref = useRef<HTMLCanvasElement>(null)
   const [failed, setFailed] = useState(false)
+  const dark = useDarkPaper()
   const key = card?.persistenceKey
+  const darkCard = !!key && dark
   useEffect(() => {
     const canvas = ref.current!
     let disposed = false
@@ -99,6 +105,6 @@ export default function Thumbnail({ item, card }: { item: LibraryDocument; card?
     })
     observer.observe(canvas)
     return () => { disposed = true; observer.disconnect() }
-  }, [key, item.id])
+  }, [key, item.id, darkCard])
   return failed ? <WorkspaceIcon name={item.kind} /> : <canvas ref={ref} aria-hidden="true" />
 }

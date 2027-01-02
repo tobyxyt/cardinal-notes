@@ -1,3 +1,4 @@
+import { paperColor } from './appearance.js'
 import { Ellipse, Group, Path, Rect } from 'leafer-ui'
 import { number, positive, record, type Transform, type NoteObject, type ObjectData, type Point } from './document.js'
 import type { ObjectDefinition } from './extensions.js'
@@ -133,7 +134,7 @@ function shape(type: string): ObjectDefinition<ShapeData> {
     const radius = rounded(type) ? Math.min(d.radius ?? 0, limitRadius(type, d)) : 0
     const paint = {
       fill: hasFill(d) ? withAlpha(d.color, d.fillAlpha) : undefined,
-      stroke: hasStroke(d) ? withAlpha(d.strokeColor ?? d.color, d.strokeAlpha) : undefined,
+      stroke: hasStroke(d) ? withAlpha(paperColor(d.strokeColor ?? d.color), d.strokeAlpha) : undefined,
       strokeWidth: d.strokeWidth ?? 2, hitFill: 'all' as const, strokeJoin: 'round' as const,
     }
     return ['rectangle', 'square', 'ellipse', 'circle'].includes(type)
@@ -164,7 +165,8 @@ export function linePoints(d: LineData) {
   return { start, mid, end, control }
 }
 
-function renderLine(group: Group, d: LineData) {
+function renderLine(group: Group, source: LineData) {
+  const d = { ...source, color: paperColor(source.color) }
   const width = d.strokeWidth ?? 2
   const { start, end, control } = linePoints(d)
   const dashPattern = d.pattern === 'dotted' ? [.01, 2.4*width] : d.pattern === 'dashed' ? [4*width, 2.5*width] : undefined
