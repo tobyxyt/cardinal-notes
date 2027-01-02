@@ -180,6 +180,30 @@ export async function verifySavedCanvas(live: LiveCanvas) {
   if (!matchesLiveCanvas(await readCanvas(live.persistenceKey), live)) throw new Error('当前画布仍有未保存的修改。')
 }
 
+// Reuse immutable objects only after their IndexedDB transaction has committed.
+const recent = new Map<string,{token:string;data:WeakRef<CanvasData>}>()
+export function savedSnapshot(key:string,token:string|null) {
+  const cached=recent.get(key)
+  return cached && cached.token===token ? cached.data.deref() : undefined
+}
+
+const mounted = new Map<string, Set<(token:string|null, change:(doc:NoteDocument)=>NoteDocument)=>void>>()
+
+export async function receiveCanvas(key:string, token:string|null, change:(doc:NoteDocument)=>NoteDocument, safe:()=>boolean) {
+  await waitForCanvasSaves(key)
+  const viewers=mounted.get(key)
+  if (viewers?.size) {
+    if (viewers.size!==1 || !safe()) throw new Error('等待画布空闲后重试。')
+    for (const receive of viewers) receive(token,change)
+    await waitForCanvasSaves(key)
+  } else {
+    const db=await database()
+    const previous=await load(key)
+    if ((previous.token??null)!==token || mounted.has(key) || !safe()) throw new Error('画布已变化，稍后重试。')
+    await save(db,key,previous,{...previous.data,document:change(previous.data.document)})
+  }
+}
+
 export async function openCanvas(key: string) {
   await pending.get(key)
   const db = await database()
@@ -204,6 +228,7 @@ export async function openCanvas(key: string) {
         const next = draft
         try {
           saved = await save(db, key, saved, next)
+          if (saved.token) recent.set(key,{token:saved.token,data:new WeakRef(saved.data)})
           failed.delete(key)
           if (!closed) report('')
         } catch (cause) {
@@ -237,6 +262,14 @@ export async function openCanvas(key: string) {
       if (before.document !== document) flush()
       else timer ??= window.setTimeout(flush, 150)
     })
+    function receive(token:string|null, change:(doc:NoteDocument)=>NoteDocument) {
+      if (running || closed || (saved.token??null)!==token || saved.data.document!==editor.committedDocument)
+        throw new Error('等待本机编辑保存。')
+      editor.applyRemoteChanges(change(editor.committedDocument))
+    }
+    const viewers=mounted.get(key)??new Set()
+    viewers.add(receive)
+    mounted.set(key,viewers)
     function checkpoint() {
       editor.complete()
       flush()
@@ -248,6 +281,9 @@ export async function openCanvas(key: string) {
     return {
       checkpoint,
       close() {
+        recent.delete(key)
+        viewers.delete(receive)
+        if (!viewers.size) mounted.delete(key)
         closed = true
         checkpoint()
         unsubscribe()

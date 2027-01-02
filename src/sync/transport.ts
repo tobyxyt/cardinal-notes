@@ -5,12 +5,30 @@ export type Peer = { address: string; pin: string; device: string; token: string
 export type Checkpoint = { cursor: number; rows: Rows }
 export const native = Capacitor.getPlatform() === 'ios'
 export const loopback = 'http://127.0.0.1:47831'
-const bridge = registerPlugin<{
+export type Nearby = { name: string; address: string; pin: string }
+export const bridge = registerPlugin<{
+  discover(): Promise<{ devices: Nearby[] }>
+  open(params: { address: string; pin: string; session: string }): Promise<void>
+  send(params: { session: string; body: string }): Promise<void>
+  close(params: { session: string }): Promise<void>
+  addListener(
+    event: 'packet',
+    fn: (e: { session: string; body?: string }) => void,
+  ): Promise<{ remove(): Promise<void> }>
   post(params: { address: string; pin: string; body: string }): Promise<{ status: number; text: string }>
 }>('CardinalLAN')
 export async function call<T>(peer: Peer, action: string, params: object = {}): Promise<T> {
   const body = JSON.stringify({ ...params, token: peer.token, action })
   let status: number, text: string
+  if (
+    channel?.token === peer.token &&
+    channel.ready &&
+    body.length < 2500000 &&
+    action !== 'read' &&
+    action !== 'write'
+  ) {
+    return channel.ask(body) as Promise<T>
+  }
   if (native) {
     if (!/^https:\/\/([0-9]{1,3}\.){3}[0-9]{1,3}:47832$/.test(peer.address) || !/^[a-f0-9]{64}$/.test(peer.pin))
       throw new Error('配对地址或证书指纹无效。')
@@ -26,6 +44,7 @@ export async function call<T>(peer: Peer, action: string, params: object = {}): 
     status = response.status
     text = await response.text()
   }
+  if (status === 503) throw new Error('请先打开 Windows 上的 Cardinal Notes 并等待连接。')
   if (status === 401) throw new Error('配对码已失效或设备已解除，请重新配对。')
   if (status === 409) throw new Error('同步期间版本发生变化，稍后自动重试。')
   if (status !== 200) throw new Error('同步请求失败 (' + status + ')')
@@ -147,4 +166,120 @@ export async function download(peer: Peer, hash: string) {
   await Promise.all(parts.slice(0, -1).map((_, i) => store(key + ':' + i, null)))
   if (!valid) throw new Error('下载内容校验失败。')
   return blob
+}
+
+type Channel = { token: string; ready: boolean; ask: (body: string) => Promise<unknown> }
+let channel: Channel | undefined
+export function listen(peer: Peer, notify: () => void, offline: () => void) {
+  let stopped = false,
+    retry = 0,
+    stop = () => {}
+  function connect() {
+    if (stopped || document.hidden) return
+    const session = crypto.randomUUID()
+    const pending = new Map<
+      string,
+      { resolve: (value: unknown) => void; reject: (e: Error) => void; timer: number }
+    >()
+    let socket: WebSocket | undefined,
+      ended = false,
+      remove: (() => void) | undefined
+    const current: Channel = {
+      token: peer.token,
+      ready: false,
+      ask(body) {
+        const requestId = crypto.randomUUID()
+        const packet = JSON.stringify({ ...JSON.parse(body), requestId })
+        return new Promise((resolve, reject) => {
+          const timer = window.setTimeout(fail, 8000)
+          pending.set(requestId, { resolve, reject, timer })
+          if (native) void bridge.send({ session, body: packet }).catch(fail)
+          else socket!.send(packet)
+        })
+      },
+    }
+    function packet(raw: string) {
+      if (ended) return
+      const { id, event, status, data, code } = JSON.parse(raw)
+      if (event === 'changed') return notify()
+      if (event === 'request') {
+        const allow = confirm('iPad 请求同步全部笔记。请核对两端验证码 ' + code + '，一致才允许。')
+        void call(peer, 'approve', { id, allow }).catch(offline)
+        return
+      }
+      const req = pending.get(id)
+      if (!req) return
+      clearTimeout(req.timer)
+      pending.delete(id)
+      if (status === 200) req.resolve(data)
+      else
+        req.reject(
+          new Error(
+            status === 409
+              ? '同步版本变化，正在重试。'
+              : status === 401
+                ? '设备已撤销，请重新配对。'
+                : '同步失败 ' + status,
+          ),
+        )
+    }
+    function close() {
+      if (ended) return
+      ended = true
+      if (channel === current) channel = undefined
+      remove?.()
+      socket?.close()
+      if (native) void bridge.close({ session }).catch(() => {})
+      for (const req of pending.values()) {
+        clearTimeout(req.timer)
+        req.reject(new Error('连接中断，正在重连。'))
+      }
+      pending.clear()
+    }
+    function fail() {
+      if (ended) return
+      close()
+      offline()
+      retry = window.setTimeout(connect, 1800)
+    }
+    stop = close
+    async function hello() {
+      await current.ask(JSON.stringify({ token: peer.token, action: 'hello' }))
+      if (ended) return
+      current.ready = true
+      channel = current
+      notify()
+    }
+    if (native) {
+      void (async () => {
+        const handle = await bridge.addListener('packet', (e) => {
+          if (e.session === session) e.body ? packet(e.body) : fail()
+        })
+        if (ended) return handle.remove()
+        remove = () => void handle.remove()
+        await bridge.open({ session, address: peer.address, pin: peer.pin })
+        if (!ended) await hello()
+      })().catch(fail)
+    } else {
+      socket = new WebSocket(loopback.replace('http:', 'ws:') + '/live')
+      socket.onmessage = (e) => packet(e.data)
+      socket.onclose = fail
+      socket.onopen = () => void hello().catch(fail)
+    }
+  }
+  function resume() {
+    stop()
+    clearTimeout(retry)
+    connect()
+  }
+  document.addEventListener('visibilitychange', resume)
+  window.addEventListener('online', resume)
+  connect()
+  return () => {
+    stopped = true
+    stop()
+    clearTimeout(retry)
+    document.removeEventListener('visibilitychange', resume)
+    window.removeEventListener('online', resume)
+  }
 }

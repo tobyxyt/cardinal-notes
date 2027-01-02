@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom'
 import { verifySavedCanvas, waitForCanvasSaves, type LiveCanvas } from '../cards/canvasPersistence'
 import { WORKSPACE_LOCK } from '../dataset'
 import type { Choice, Conflict, Entry } from './merge'
-import { call, native, pair, type Peer } from './transport'
+import { bridge, listen, call, native, pair, type Peer, type Nearby } from './transport'
 import './sync.css'
 
 const key = 'cardinal-notes:peer'
@@ -46,16 +46,20 @@ async function scan(file: File) {
 export default function SyncPanel(props: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [peer, setPeer] = useState(readPeer)
+  const [nearby, setNearby] = useState<Nearby[]>([])
   const [input, setInput] = useState('')
   const [invites, setInvites] = useState<Invite[]>([])
   const [index, setIndex] = useState(0)
   const [message, setMessage] = useState('')
+  const [dirty, setDirty] = useState(false)
   const [working, setWorking] = useState(false)
   const [conflicts, setConflicts] = useState<Conflict[]>([])
   const [choices, setChoices] = useState(new Map<string, Choice>())
+  const queued = useRef(false)
   const running = useRef(false)
   const latest = useRef(props)
   latest.current = props
+  const writes = useRef(0)
   const lastInput = useRef(0)
   const pointers = useRef(new Set<number>())
 
@@ -67,11 +71,17 @@ export default function SyncPanel(props: Props) {
     try {
       await task()
     } catch (e) {
+      if (e instanceof Error && /重试|等待本机/.test(e.message))
+        window.setTimeout(() => schedule.current(false), 300)
       setMessage(
         e instanceof Error && e.name !== 'TypeError' ? e.message : '连接失败，请检查 Windows 服务和局域网。',
       )
     } finally {
       running.current = false
+      if (queued.current) {
+        queued.current = false
+        window.setTimeout(() => schedule.current(false), 60)
+      }
       setWorking(false)
     }
   }
@@ -85,20 +95,79 @@ export default function SyncPanel(props: Props) {
       dialog.current?.close()
     })
   }
+  const booted = useRef(false)
+  useEffect(() => {
+    if (booted.current || native || !location.hash.startsWith('#lan=')) return
+    booted.current = true
+    const code = location.hash.slice(5)
+    history.replaceState(null, '', location.pathname + location.search)
+    if (!peer) connect(Promise.resolve(code))
+  }, [])
+  async function discover() {
+    if (!native) return
+    const { devices } = await bridge.discover()
+    const candidates = devices.filter((d) => !peer || peer.pin === d.pin)
+    const seen = new Set<string>()
+    setNearby([])
+    await Promise.all(
+      candidates.map(async (d) => {
+        try {
+          const result = await call<{ pin: string }>({ ...d, token: '', device: '' }, 'probe')
+          if (result.pin !== d.pin || seen.has(d.pin)) return
+          seen.add(d.pin)
+          if (!peer) setNearby((list) => [...list, d])
+          else if (peer.address !== d.address && readPeer()?.token === peer.token) {
+            const next = { ...peer, address: d.address }
+            localStorage.setItem(key, JSON.stringify(next))
+            setPeer(next)
+          }
+        } catch {
+          /* An advertised adapter may be on a different network. */
+        }
+      }),
+    )
+  }
+  function request(device: Nearby) {
+    void run(async () => {
+      const target = { ...device, token: '', device: '' }
+      const { ticket, code } = await call<{ ticket: string; code: string }>(target, 'request')
+      setMessage('请在 Windows 上核对 ' + code + ' 并允许连接。')
+      for (let i = 0; i < 60; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 1000))
+        const auth = await call<Peer>(target, 'claim', { ticket })
+        if (!auth.token) continue
+        if (auth.pin !== device.pin || !confirm('确认 Windows 上显示的验证码也是 ' + code + '，并同步双方的笔记？'))
+          return
+        const next = { ...auth, address: device.address }
+        localStorage.setItem(key, JSON.stringify(next))
+        setPeer(next)
+        dialog.current?.close()
+        return
+      }
+      throw new Error('连接请求已过期。')
+    })
+  }
   function idle() {
     return (
       !document.hidden &&
       !pointers.current.size &&
-      Date.now() - lastInput.current > 2000 &&
-      !document.querySelector('input:focus,textarea:focus,[contenteditable]:focus,dialog[open],:popover-open')
+      Date.now() - lastInput.current > 35 &&
+      !document.querySelector(
+        'input:focus,textarea:focus,[contenteditable]:focus,dialog[open]:not(.lan-dialog),:popover-open',
+      )
     )
   }
   function start(manual: boolean) {
-    if (!peer || (!manual && !idle())) return
+    if (!peer || (!manual && document.hidden)) return
+    if (running.current || latest.current.disabled) {
+      queued.current = true
+      return
+    }
     void run(async () => {
       await navigator.locks.request('cardinal-notes:sync', { ifAvailable: true }, async (lock) => {
         if (!lock) throw new Error('另一标签页正在同步。')
         const { sync } = await import('./workspace')
+        const version = writes.current
         const result = await sync(
           peer,
           manual ? choices : new Map(),
@@ -126,9 +195,11 @@ export default function SyncPanel(props: Props) {
             }
           },
           manual,
+          () => manual || idle(),
         )
         setConflicts(result)
         if (!result.length) {
+          if (version === writes.current) setDirty(false)
           setChoices(new Map())
           setMessage('已同步 · ' + new Date().toLocaleTimeString())
         }
@@ -152,10 +223,18 @@ export default function SyncPanel(props: Props) {
   }, [])
   useEffect(() => {
     if (!peer) return
-    let timer: number
-    function soon() {
-      window.clearTimeout(timer)
-      timer = window.setTimeout(() => schedule.current(false), 2200)
+    let timer = 0
+    function soon(event?: Event) {
+      if (event?.type === 'notes-changed') {
+        writes.current++
+        setDirty(true)
+      }
+      if (event?.type === 'visibilitychange') pointers.current.clear()
+      if (!timer)
+        timer = window.setTimeout(() => {
+          timer = 0
+          schedule.current(false)
+        }, 55)
     }
     function activity(e: Event) {
       lastInput.current = Date.now()
@@ -168,12 +247,21 @@ export default function SyncPanel(props: Props) {
     const wake = ['online', 'focus', 'notes-changed', 'visibilitychange']
     events.forEach((e) => window.addEventListener(e, activity, true))
     wake.forEach((e) => window.addEventListener(e, soon, true))
-    const interval = window.setInterval(() => schedule.current(false), 15000)
+    let discovery = 0
+    const disconnect = listen(peer, soon, () => {
+      setMessage('正在重连…')
+      if (native && Date.now() - discovery > 8000) {
+        discovery = Date.now()
+        void discover().catch(() => {})
+      }
+    })
+    const interval = window.setInterval(() => schedule.current(false), 5000)
     soon()
     return () => {
       events.forEach((e) => window.removeEventListener(e, activity, true))
       wake.forEach((e) => window.removeEventListener(e, soon, true))
       window.clearTimeout(timer)
+      disconnect()
       window.clearInterval(interval)
     }
   }, [peer])
@@ -186,7 +274,10 @@ export default function SyncPanel(props: Props) {
         title={message || '局域网同步'}
         aria-label="局域网同步"
         disabled={props.disabled}
-        onClick={() => dialog.current?.showModal()}
+        onClick={() => {
+          dialog.current?.showModal()
+          if (!peer) void discover().catch(() => setMessage('搜索失败，可使用二维码。'))
+        }}
       >
         <svg
           viewBox="0 0 24 24"
@@ -201,7 +292,17 @@ export default function SyncPanel(props: Props) {
         {peer && (
           <i
             data-state={
-              conflicts.length ? 'conflict' : working ? 'busy' : message.startsWith('已同步') ? 'ok' : 'offline'
+              conflicts.length
+                ? 'conflict'
+                : working
+                  ? 'busy'
+                  : dirty
+                    ? 'pending'
+                    : message.startsWith('已同步')
+                      ? 'ok'
+                      : message
+                        ? 'error'
+                        : 'offline'
             }
           />
         )}
@@ -218,13 +319,30 @@ export default function SyncPanel(props: Props) {
           <strong>局域网同步</strong>
           <button onClick={() => dialog.current?.close()}>关闭</button>
         </header>
-        <p role="status">{working ? '同步处理中…' : message || (peer ? '已配对' : '两台设备需连接同一局域网。')}</p>
+        <p role="status">
+          {message || (working ? '同步处理中…' : '') || (peer ? '已配对' : '两台设备需连接同一局域网。')}
+        </p>
         {!peer ? (
           <>
+            {native && (
+              <section>
+                附近的 Windows{' '}
+                <button disabled={working} onClick={() => void run(discover)}>
+                  重新搜索
+                </button>
+                {nearby.map((d) => (
+                  <div key={d.address}>
+                    <button disabled={working} onClick={() => request(d)}>
+                      连接 {d.name} · {new URL(d.address).hostname}
+                    </button>
+                  </div>
+                ))}
+              </section>
+            )}
             <p>
               {native
                 ? '拍摄 Windows 生成的二维码，或粘贴完整配对信息。'
-                : '在项目目录运行 npm run sync，输入终端显示的一次性配对码。'}
+                : '双击 Start Cardinal Notes.bat 可自动连接。也可以输入 npm run sync 显示的一次性配对码。'}
             </p>
             {native && (
               <label>
@@ -259,7 +377,10 @@ export default function SyncPanel(props: Props) {
           </>
         ) : (
           <>
-            <p>{native ? peer.address : 'Windows · 本机服务'} · 前台空闲时自动同步。接收更新后会重新打开工作区。</p>
+            {dirty && <p>有本地更改待同步</p>}
+            <p>
+              {native ? peer.address : 'Windows · 本机服务'} · 抬笔自动同步。首次合并或解决冲突时会重新打开工作区。
+            </p>
             {native && (
               <button
                 disabled={working}

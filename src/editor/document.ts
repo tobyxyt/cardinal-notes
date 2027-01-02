@@ -119,6 +119,12 @@ export class History<T> {
     this.future = []
   }
 
+  rebase(next: T, apply: (snapshot: T) => T) {
+    this.past = this.past.map(apply)
+    this.future = this.future.map(apply)
+    this.current = next
+  }
+
   undo() {
     if (!this.canUndo) return false
     this.future.push(this.current)

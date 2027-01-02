@@ -84,3 +84,10 @@
 .lan-dialog button:disabled {
   opacity: 0.55;
 }
+
+.lan-trigger i[data-state='pending'] {
+  background: #c39520;
+}
+.lan-trigger i[data-state='error'] {
+  background: #be3535;
+}

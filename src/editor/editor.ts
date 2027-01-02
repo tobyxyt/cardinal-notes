@@ -304,6 +304,8 @@ export class NoteEditor {
 
   importDocument(source: string | NoteDocument) {
     const next = parseDocument(source)
+    if (this.textInput || this.transforming || this.previewingShape || this.dirty.size)
+      throw new Error('等待本机编辑保存。')
     this.checkData(next.objects)
     this.finishInput()
     this.app.editor.cancel()
@@ -1192,6 +1194,25 @@ export class NoteEditor {
       ...this.history.current,
       objects: this.history.current.objects.map(object => object.id === id ? next : object),
     })
+  }
+
+  applyRemoteChanges(next: NoteDocument) {
+    this.checkData(next.objects)
+    const previous = this.history.current
+    const before = new Map(previous.objects.map(o => [o.id,o]))
+    const after = new Map(next.objects.map(o => [o.id,o]))
+    const touched = new Set([...before.keys(),...after.keys()].filter(id=>before.get(id)!==after.get(id)))
+    const order = new Map(next.objects.map((o,i)=>[o.id,i]))
+    this.history.rebase(next, snapshot=>{
+      const objects = snapshot.objects.filter(o=>!touched.has(o.id))
+      for (const o of next.objects) if (touched.has(o.id)) objects.push(o)
+      // Preserve historical objects absent from the local head (undo of deletion).
+      const sorted = objects.filter(o=>order.has(o.id)).sort((a,b)=>order.get(a.id)!-order.get(b.id)!)
+      let i=0
+      return {...snapshot,paper:next.paper===previous.paper?snapshot.paper:next.paper,
+        objects:objects.map(o=>order.has(o.id)?sorted[i++]:o)}
+    })
+    this.changed()
   }
 
   private commit(doc: NoteDocument) {

@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { createHash, randomUUID } from 'node:crypto'
 import { serve } from '../scripts/sync-server.mjs'
 import https from 'node:https'
+import WebSocket from 'ws'
+import { once } from 'node:events'
 
 test('pairing, TLS, interruption, replay, invalid blobs and stale writes', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'notes-sync-'))
@@ -54,10 +56,36 @@ test('pairing, TLS, interruption, replay, invalid blobs and stale writes', async
       req.on('error', reject)
       req.end(JSON.stringify({ action, ...params }))
     })
+  const desktop = new WebSocket('ws://127.0.0.1:' + server.loop.address().port + '/live', {
+    origin: 'http://localhost:5173',
+  })
+  await once(desktop, 'open')
+  desktop.send(JSON.stringify({ action: 'hello', token, requestId: '1' }))
+  assert.equal(JSON.parse((await once(desktop, 'message'))[0]).status, 200)
+  const prompt = once(desktop, 'message')
+  const ticket = await lan('request', {}, 200)
+  const request = JSON.parse((await prompt)[0])
+  assert.equal(request.code, ticket.code)
+  assert.deepEqual(await lan('claim', ticket, 200), {})
+  await rpc('approve', { id: request.id, allow: true })
+  const paired = await lan('claim', ticket, 200)
+  assert.equal(paired.pin, pin)
+  await lan('claim', ticket, 401)
+  const secure = new WebSocket('wss://127.0.0.1:' + server.lan.address().port + '/live', {
+    ca: server.cert,
+    checkServerIdentity: (_, cert) =>
+      cert.fingerprint256.replaceAll(':', '').toLowerCase() === pin ? undefined : new Error('pin'),
+  })
+  await once(secure, 'open')
+  secure.send(JSON.stringify({ action: 'hello', token: paired.token, requestId: '2' }))
+  assert.equal(JSON.parse((await once(secure, 'message'))[0]).data.device, paired.device)
+  const revoked = once(secure, 'close')
   const pad = await lan('pair', { code }, 200)
   await lan('pair', { code }, 401)
   await lan('pull', { token: pad.token, cursor: 0 }, 200)
   await rpc('revoke')
+  await revoked
+  desktop.close()
   await lan('pull', { token: pad.token, cursor: 0 }, 401)
   const hash = createHash('sha256').update('abcdef').digest('hex')
   const part = { hash, data: btoa('abc'), pos: 0 }

@@ -13,6 +13,10 @@ const browser = await chromium.launch({ channel: 'chrome' })
 let server
 const open = async () => {
   const page = await browser.newPage()
+  // Hold automatic delivery while creating offline forks and injecting HTTP faults.
+  await page.addInitScript(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => !window.live })
+  })
   page.on('pageerror', (err) => console.error(err.message))
   await page.goto('http://127.0.0.1:4173')
   await page.waitForSelector('.card-surface')
@@ -151,7 +155,7 @@ try {
   assert.deepEqual(initial.titles, ['Card 1', 'Card 1', 'Shared'])
   assert.equal(initial.pdfs[0].name, 'Shared.pdf')
   assert.equal(initial.docs.find((d) => d?.document.objects.length).document.objects.length, 2)
-  await send(a, true)
+  await send(a)
   assert.deepEqual((await inspect(a)).library, initial.library)
   console.log('Initial union, PDF, ink, image, folders and restart passed')
   // Use the real canvas writer for two independent offline edits to a closed Card.
@@ -181,7 +185,7 @@ try {
       writer.close()
       await waitForCanvasSaves(key)
     }, id)
-    assert.ok((await inspect(page)).docs.some(d=>d?.document.objects.some(o=>o.id===id)))
+    assert.ok((await inspect(page)).docs.some((d) => d?.document.objects.some((o) => o.id === id)))
   }
   await addInk(a, 'left')
   await addInk(b, 'right')
@@ -195,8 +199,8 @@ try {
   a.on('request', observe)
   b.on('request', observe)
   await send(a)
-  await send(b, true)
-  await send(a, true)
+  await send(b)
+  await send(a)
   a.off('request', observe)
   b.off('request', observe)
   assert.deepEqual(writes, [1, 1])
@@ -218,7 +222,7 @@ try {
   await b.getByLabel('处理冲突').selectOption('both')
   b.once('dialog', (d) => d.accept())
   await Promise.all([b.waitForEvent('load', { timeout: 15000 }), button(b, '应用选择并同步').click()])
-  await send(a, true)
+  await send(a)
   const result = await inspect(a)
   assert.deepEqual(result.titles, ['Card 1', 'Card 1', 'Tablet', 'Windows (副本)'])
   await send(a)
@@ -229,7 +233,7 @@ try {
   await b.getByRole('menuitem', { name: '永久删除' }).click()
   await expect.poll(async () => (await inspect(b)).titles.length).toBe(3)
   await send(b)
-  await send(a, true)
+  await send(a)
   assert.deepEqual((await inspect(a)).titles, ['Card 1', 'Card 1', 'Tablet'])
   console.log('Concurrent offline renames, both copies, replay and deletion passed')
   await panel(a)
@@ -251,13 +255,17 @@ try {
   await a.unroute('**/v1')
   await change('Recovered')
   await button(a, '关闭').click()
-  await a.evaluate(() => window.dispatchEvent(new Event('online')))
+  await a.evaluate(() => {
+    window.live = true
+    window.dispatchEvent(new Event('online'))
+  })
   await expect(a.locator('.lan-trigger i')).toHaveAttribute('data-state', 'ok', { timeout: 20000 })
   await button(b, '关闭').click()
-  await Promise.all([
-    b.waitForEvent('load', { timeout: 20000 }),
-    b.evaluate(() => window.dispatchEvent(new Event('online'))),
-  ])
+  await b.evaluate(() => {
+    window.live = true
+    window.dispatchEvent(new Event('online'))
+  })
+  await expect.poll(async () => (await inspect(b)).titles).toContain('Recovered')
   await b.waitForSelector('.lan-trigger')
   assert.ok((await inspect(b)).titles.includes('Recovered'))
   await expect(b.locator('#tree-pane')).toBeVisible()

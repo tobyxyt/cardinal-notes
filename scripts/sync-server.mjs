@@ -1,3 +1,6 @@
+import { WebSocketServer } from 'ws'
+import { Bonjour } from 'bonjour-service'
+import { hostname } from 'node:os'
 import http from 'node:http'
 import https from 'node:https'
 import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto'
@@ -87,7 +90,38 @@ export async function serve(dir, localPort = 47831, lanPort = 47832) {
     return { cursor: head() }
   }
 
+  const sockets = new Map()
+  const requests = new Map()
+  function broadcast(message, filter) {
+    for (const [socket, info] of sockets)
+      if (socket.readyState === 1 && filter(info)) socket.send(JSON.stringify(message))
+  }
   async function rpc(p, local) {
+    if (!local && p.action === 'probe') return { pin }
+    if (!local && (p.action === 'request' || p.action === 'claim')) {
+      for (const [k, r] of requests) if (r.until < Date.now()) requests.delete(k)
+      if (p.action === 'request') {
+        check(
+          [...sockets.values()].some((s) => s.local),
+          503,
+        )
+        check(requests.size < 12, 429)
+        const ticket = secret(),
+          id = randomUUID(),
+          code = digest(ticket).slice(0, 6).toUpperCase()
+        requests.set(ticket, { id, until: Date.now() + 60000 })
+        broadcast({ event: 'request', id, code }, (s) => s.local)
+        return { ticket, code }
+      }
+      const r = requests.get(p.ticket)
+      check(r, 401)
+      if (!r.approved) return {}
+      requests.delete(p.ticket)
+      const token = secret(),
+        device = randomUUID()
+      sql('INSERT INTO clients VALUES(?,?)').run(digest(token), device)
+      return { token, device, pin }
+    }
     if (p.action === 'pair') {
       check(
         typeof p.code === 'string' &&
@@ -106,6 +140,16 @@ export async function serve(dir, localPort = 47831, lanPort = 47832) {
     check(client, 401)
     const { hash, pos } = p
     switch (p.action) {
+      case 'hello':
+        return { device: client.id, cursor: head() }
+      case 'approve': {
+        check(local, 403)
+        const entry = [...requests].find(([, r]) => r.id === p.id && r.until > Date.now())
+        check(entry, 401)
+        if (p.allow) entry[1].approved = true
+        else requests.delete(entry[0])
+        return {}
+      }
       case 'invite': {
         check(local, 403)
         invite = secret()
@@ -124,6 +168,8 @@ export async function serve(dir, localPort = 47831, lanPort = 47832) {
       case 'revoke':
         check(local, 403)
         invite = undefined
+        requests.clear()
+        for (const [socket, info] of sockets) if (info.device !== client.id) socket.close()
         sql('DELETE FROM clients WHERE id<>?').run(client.id)
         return {}
       case 'receipt': {
@@ -169,8 +215,11 @@ export async function serve(dir, localPort = 47831, lanPort = 47832) {
         }
         return { cursor: head(), rows }
       }
-      case 'publish':
-        return transaction(() => publish(p, client.id))
+      case 'publish': {
+        const result = transaction(() => publish(p, client.id))
+        broadcast({ event: 'changed', cursor: result.cursor }, (s) => s.device !== client.id)
+        return result
+      }
       case 'missing':
         check(Array.isArray(p.hashes) && p.hashes.every(validHash))
         return p.hashes.filter((h) => !info(h)?.complete).map((h) => [h, info(h)?.size ?? 0])
@@ -236,6 +285,40 @@ export async function serve(dir, localPort = 47831, lanPort = 47832) {
   }
   const loop = http.createServer(handle(true)),
     lan = https.createServer(tls, handle(false))
+  const streams = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 })
+  for (const server of [loop, lan])
+    server.on('upgrade', (req, socket, head) => {
+      const local = server === loop
+      if (
+        req.url !== '/live' ||
+        (local ? !/^http:\/\/(localhost|127\.0\.0\.1):(5173|4173)$/.test(req.headers.origin) : !!req.headers.origin)
+      )
+        return socket.destroy()
+      streams.handleUpgrade(req, socket, head, (ws) => {
+        const timeout = setTimeout(() => ws.terminate(), 8000)
+        ws.on('error', () => ws.terminate())
+        ws.on('close', () => {
+          clearTimeout(timeout)
+          sockets.delete(ws)
+        })
+        ws.on('message', async (bytes) => {
+          let id
+          try {
+            const p = JSON.parse(bytes.toString())
+            id = p.requestId
+            if (!sockets.has(ws)) check(p.action === 'hello', 401)
+            const data = await rpc(p, local)
+            if (p.action === 'hello') {
+              clearTimeout(timeout)
+              sockets.set(ws, { local, device: data.device })
+            }
+            ws.send(JSON.stringify({ id, status: 200, data }))
+          } catch (e) {
+            ws.send(JSON.stringify({ id, status: typeof e.code === 'number' ? e.code : 400 }))
+          }
+        })
+      })
+    })
   const listen = (server, port, host) =>
     new Promise((resolve, reject) => {
       server.once('error', reject)
@@ -249,12 +332,25 @@ export async function serve(dir, localPort = 47831, lanPort = 47832) {
     db.close()
     throw e
   }
+  let bonjour
+  if (lanPort === 47832) {
+    bonjour = new Bonjour({}, (e) => console.warn(e.message))
+    const ad = bonjour.publish({
+      name: hostname() + ' ' + pin.slice(0, 6),
+      type: 'cardinalnotes',
+      port: lanPort,
+      txt: { pin },
+    })
+    ad.on('error', (e) => console.warn(e.message))
+  }
   return {
     localCode,
     loop,
     lan,
     cert: tls.cert,
     close() {
+      bonjour?.destroy()
+      for (const ws of streams.clients) ws.terminate()
       loop.close()
       lan.close()
       db.close()

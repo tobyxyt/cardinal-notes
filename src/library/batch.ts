@@ -12,7 +12,7 @@ type PdfCopy = { file: PdfFile; blob: Blob }
 
 // Stage new canvases before publishing the catalogs. PDF changes commit in a
 // single IndexedDB transaction. Restore the catalogs if that transaction aborts.
-async function publish(data: LibraryData, cards: CardListState, remove: string[], add: PdfCopy[]) {
+export async function publish(data: LibraryData, cards: CardListState, remove: string[], add: PdfCopy[]) {
   const previous = [LIBRARY_KEY, CARD_LIST_KEY].map(name => [name, localStorage.getItem(name)] as const)
   validateLibrary(data, undefined, new Set(cards.items.map(card => card.id)))
   try {
