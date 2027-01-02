@@ -1,3 +1,4 @@
+import { claimText, locksFor, watchLocks } from '../sync/textLocks.js'
 import { startLasso } from './lasso.js'
 import { category, readPreferences, savePreferences, type Preferences, type Presets } from './toolPreferences.js'
 import { SnapOverlay } from './snapOverlay.js'
@@ -27,6 +28,7 @@ export interface EditorOptions {
   history?: History<NoteDocument>
   hidePaste?: () => void
   showPaste?: (point: Point, paste: (payload?: PastePayload) => void) => void
+  cardId?: string
   clipboardNotice?: (message: string, localPaste?: () => void) => void
   checkPasteResources?: (objects: NoteObject[]) => Promise<void>
 }
@@ -103,6 +105,10 @@ export class NoteEditor {
   private previewingShape = false
   private resizePreviews = new Map<IUI, { shape: IUI; opacity: IUI['opacity'] }>()
   private shapeStyles = new Map<string, ObjectData>()
+  private readonly cardId: string
+  private stopLocks?: () => void
+  private lockMarkers: HTMLElement[] = []
+  private editingId?: string
   private textInput?: ReturnType<typeof openText>
   private press?: Point
   private lastTap?: { id: string; time: number }
@@ -126,6 +132,7 @@ export class NoteEditor {
     this.overlay = new SnapOverlay(host)
     this.finite = !options.infinite
     this.pencil=new PencilLayer(host)
+    this.cardId = options.cardId ?? ''
     this.clipboardNotice = options.clipboardNotice ?? (() => {})
     this.checkPasteResources = options.checkPasteResources
     this.history = options.history ?? new History(options.document ? parseDocument(options.document) : emptyDocument())
@@ -660,6 +667,10 @@ export class NoteEditor {
 
   private startText(point?: Point, object?: NoteObject) {
     this.textInput?.close()
+    if (object && locksFor(this.cardId).some(l => l.object === object.id)) {
+      this.clipboardNotice('另一台设备正在编辑该文字，请稍后再试。')
+      return
+    }
     const { x, y, zoom } = this.viewport
     const transform = object?.transform ?? { ...identity, x: (point!.x-x)/zoom, y: (point!.y-y)/zoom }
     const p = this.history.current.paper
@@ -670,18 +681,68 @@ export class NoteEditor {
     if (entry) entry.node.visible = false
     const link = object?.type === 'link'
     const origin = link ? { ...transform, ...world(transform, { x: arrowSize(data), y: 0 }) } : transform
-    this.textInput = openText(this.host, data, origin, this.viewport, point, text => {
-      this.textInput = undefined
-      if (entry) entry.node.visible = true
-      if (text === data.text) return
-      if (object) {
-        if (text || link) this.replaceObject(object.id, { data: { ...data, text } })
-        else this.removeObjects([object.id])
-      } else if (text) {
-        const created = this.makeObject({ type: 'text', transform, data: { ...data, text } })
-        this.commit({ ...this.history.current, objects: [...this.history.current.objects, created] })
+    const id = object?.id ?? newId()
+    this.editingId = id
+    const release = this.cardId ? claimText(this.cardId, id) : undefined
+    let previous = data.text
+    let grouped = false
+    this.textInput = openText(this.host, data, origin, this.viewport, point, (text, final) => {
+      if (final) {
+        this.textInput = undefined
+        this.editingId = undefined
+        const current = this.nodes.get(id)
+        if (current) current.node.visible = true
+      }
+      try {
+        // Clearing the field during replacement must not publish a transient deletion.
+        if (text === previous || (!text && !final)) return
+        const doc = this.history.current
+        const current = this.nodes.get(id)?.object
+        const next = text || link ? this.makeObject({
+          type: object?.type ?? 'text', transform, data: { ...data, text },
+        }, id) : undefined
+        const objects = !next ? doc.objects.filter(o => o.id !== id) :
+          current ? doc.objects.map(o => o.id === id ? next : o) : [...doc.objects, next]
+        // A whole typing session is one undo step, including after a remote rebase.
+        if (grouped) this.history.current = { ...doc, objects }
+        else this.history.commit({ ...doc, objects })
+        grouped = true
+        previous = text
+        this.changed()
+      } finally {
+        if (final) release?.()
       }
     })
+  }
+
+  private showLocks() {
+    const locks = locksFor(this.cardId)
+    if (locks.some(l => l.object === this.editingId)) {
+      // The gesture can precede the server decision. Keep any local typing as
+      // a normal revision so the three-way merge can flag a conflict.
+      this.textInput?.close()
+      this.clipboardNotice('另一台设备正在编辑该文字，已保留本机输入。')
+    }
+    for (const marker of this.lockMarkers) marker.remove()
+    this.lockMarkers = []
+    const { x, y, zoom } = this.viewport
+    for (const lock of locks) {
+      const entry = this.nodes.get(lock.object)
+      if (!entry) continue
+      const t = entry.object.transform
+      const bounds = this.textBounds(lock.object)!
+      const marker = document.createElement('div')
+      marker.className = 'card-text-lock'
+      marker.dataset.owner = lock.platform + ' 编辑中'
+      marker.dataset.platform = lock.platform
+      Object.assign(marker.style, {
+        width: bounds.width * zoom * Math.abs(t.scaleX) + 'px',
+        height: bounds.height * zoom * Math.abs(t.scaleY) + 'px',
+        transform: 'translate(' + (x+t.x*zoom) + 'px,' + (y+t.y*zoom) + 'px) rotate(' + t.rotation + 'deg)',
+      })
+      this.host.append(marker)
+      this.lockMarkers.push(marker)
+    }
   }
 
   private insideGroup(point: Point) {
@@ -890,6 +951,7 @@ export class NoteEditor {
     if (zoom !== this.viewport.zoom) this.tiles.zoomChanged(zoomFocus ?? cursor)
     this.viewport = { x, y, zoom }
     this.textInput?.place(this.viewport)
+    if (this.lockMarkers.length) this.showLocks()
     this.stage.set({ x, y, scaleX: zoom, scaleY: zoom })
     // Moving our stage does not trigger a Leafer pointer event.
     if (this.tool === 'select' || this.touchSelection) {
@@ -1105,6 +1167,10 @@ export class NoteEditor {
   undo(): boolean {
     this.finishInput()
     if (!this.history.undo()) return false
+    if (this.blockedByLock(this.history.current)) {
+      this.history.redo()
+      return false
+    }
     this.changed()
     return true
   }
@@ -1112,6 +1178,10 @@ export class NoteEditor {
   redo(): boolean {
     this.finishInput()
     if (!this.history.redo()) return false
+    if (this.blockedByLock(this.history.current)) {
+      this.history.undo()
+      return false
+    }
     this.changed()
     return true
   }
@@ -1119,6 +1189,8 @@ export class NoteEditor {
   destroy() {
     if (this.destroyed) return
     this.destroyed = true
+    this.stopLocks?.()
+    for (const marker of this.lockMarkers) marker.remove()
     this.listeners.clear()
     this.textInput?.close()
     this.input.destroy()
@@ -1203,6 +1275,8 @@ export class NoteEditor {
     const after = new Map(next.objects.map(o => [o.id,o]))
     const touched = new Set([...before.keys(),...after.keys()].filter(id=>before.get(id)!==after.get(id)))
     const order = new Map(next.objects.map((o,i)=>[o.id,i]))
+    if (this.transforming || this.previewingShape || this.dirty.size || (this.editingId && touched.has(this.editingId)))
+      throw new Error('等待本机编辑保存。')
     this.history.rebase(next, snapshot=>{
       const objects = snapshot.objects.filter(o=>!touched.has(o.id))
       for (const o of next.objects) if (touched.has(o.id)) objects.push(o)
@@ -1215,7 +1289,22 @@ export class NoteEditor {
     this.changed()
   }
 
+  private blockedByLock(doc: NoteDocument) {
+    for (const lock of locksFor(this.cardId)) {
+      const current = this.nodes.get(lock.object)
+      if (current?.object === doc.objects.find(o => o.id === lock.object)) continue
+      this.clipboardNotice('另一台设备正在编辑该文字，暂时无法修改或删除。')
+      current?.node.set(current.object.transform)
+      return true
+    }
+    return false
+  }
+
   private commit(doc: NoteDocument) {
+    if (this.blockedByLock(doc)) {
+      this.reconcile()
+      return
+    }
     this.history.commit(doc)
     this.changed()
   }
@@ -1272,8 +1361,13 @@ export class NoteEditor {
           this.nodes.set(object.id, entry)
         }
       }
+      if (this.editingId === object.id) entry.node.visible = false
       if (this.content.children[index] !== entry.node) this.content.addAt(entry.node, index)
     })
+    if (this.cardId) {
+      if (!this.stopLocks) this.stopLocks = watchLocks(() => this.showLocks())
+      else this.showLocks()
+    }
     if (this.paper.parent) this.paper.set({ x: paper.x, y: paper.y, width: paper.width, height: paper.height })
     const selection = previousSelection.flatMap(id => {
       const node = this.nodes.get(id)?.node

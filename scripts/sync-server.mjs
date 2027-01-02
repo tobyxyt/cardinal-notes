@@ -74,6 +74,11 @@ export async function serve(dir, localPort = 47831, lanPort = 47832) {
     for (const [k, { data, v }] of rows) {
       check(/^(card|pdf|folder|edge):[a-f0-9-]{36}(:[a-f0-9-]{36})?$/i.test(k))
       const old = JSON.parse(sql('SELECT value FROM records WHERE k=?').get(k)?.value ?? 'null')
+      for (const lock of locks.values()) {
+        if (lock.until <= Date.now() || lock.device === device || k !== 'card:' + lock.card) continue
+        const hash = (entry) => entry?.objects?.find(([id]) => id === lock.object)?.[1]
+        check(data && hash(data) === hash(old?.data), 423)
+      }
       const expected = { ...old?.v, [device]: (old?.v[device] ?? 0) + 1 }
       check(dominates(v, expected) && canonical(v) === canonical(expected), 409)
       if (data) {
@@ -91,12 +96,30 @@ export async function serve(dir, localPort = 47831, lanPort = 47832) {
   }
 
   const sockets = new Map()
+  // Leases are ephemeral and scoped to the authenticated socket. The durable
+  // version checks above still apply after disconnects or concurrent offline edits.
+  const locks = new Map()
+  function announceLocks() {
+    const active = [...locks.values()].map(({ card, object, device, platform }) => ({ card, object, device, platform }))
+    broadcast({ event: 'locks', active }, () => true)
+  }
+  function expireLocks(socket) {
+    let changed = false
+    for (const [key, lease] of locks)
+      if (lease.socket === socket || lease.until <= Date.now()) {
+        locks.delete(key)
+        changed = true
+      }
+    if (changed) announceLocks()
+  }
+  const expiry = setInterval(expireLocks, 1000)
+  expiry.unref()
   const requests = new Map()
   function broadcast(message, filter) {
     for (const [socket, info] of sockets)
       if (socket.readyState === 1 && filter(info)) socket.send(JSON.stringify(message))
   }
-  async function rpc(p, local) {
+  async function rpc(p, local, socket) {
     if (!local && p.action === 'probe') return { pin }
     if (!local && (p.action === 'request' || p.action === 'claim')) {
       for (const [k, r] of requests) if (r.until < Date.now()) requests.delete(k)
@@ -140,6 +163,24 @@ export async function serve(dir, localPort = 47831, lanPort = 47832) {
     check(client, 401)
     const { hash, pos } = p
     switch (p.action) {
+      case 'lease': {
+        const { card, object, release } = p
+        check(socket && sockets.get(socket)?.device === client.id, 401)
+        check(typeof card === 'string' && /^[a-f0-9-]{36}$/i.test(card))
+        check(typeof object === 'string' && object.length > 0 && object.length <= 256)
+        const key = card + ':' + object
+        expireLocks()
+        const previous = locks.get(key)
+        if (previous && previous.socket !== socket) return { granted: false }
+        if (release) locks.delete(key)
+        else {
+          check(previous || locks.size < 256)
+          locks.set(key, { card, object, device: client.id, platform: local ? 'Windows' : 'iPad',
+            socket, until: Date.now() + 7000 })
+        }
+        if (!previous || release) announceLocks()
+        return { granted: true }
+      }
       case 'hello':
         return { device: client.id, cursor: head() }
       case 'approve': {
@@ -300,6 +341,7 @@ export async function serve(dir, localPort = 47831, lanPort = 47832) {
         ws.on('close', () => {
           clearTimeout(timeout)
           sockets.delete(ws)
+          expireLocks(ws)
         })
         ws.on('message', async (bytes) => {
           let id
@@ -307,12 +349,13 @@ export async function serve(dir, localPort = 47831, lanPort = 47832) {
             const p = JSON.parse(bytes.toString())
             id = p.requestId
             if (!sockets.has(ws)) check(p.action === 'hello', 401)
-            const data = await rpc(p, local)
+            const data = await rpc(p, local, ws)
             if (p.action === 'hello') {
               clearTimeout(timeout)
               sockets.set(ws, { local, device: data.device })
             }
             ws.send(JSON.stringify({ id, status: 200, data }))
+            if (p.action === 'hello' && locks.size) announceLocks()
           } catch (e) {
             ws.send(JSON.stringify({ id, status: typeof e.code === 'number' ? e.code : 400 }))
           }
@@ -324,10 +367,11 @@ export async function serve(dir, localPort = 47831, lanPort = 47832) {
       server.once('error', reject)
       server.listen(port, host, resolve)
     })
-  await listen(loop, localPort, '127.0.0.1')
   try {
+    await listen(loop, localPort, '127.0.0.1')
     await listen(lan, lanPort, '0.0.0.0')
   } catch (e) {
+    clearInterval(expiry)
     loop.close()
     db.close()
     throw e
@@ -349,6 +393,7 @@ export async function serve(dir, localPort = 47831, lanPort = 47832) {
     lan,
     cert: tls.cert,
     close() {
+      clearInterval(expiry)
       bonjour?.destroy()
       for (const ws of streams.clients) ws.terminate()
       loop.close()

@@ -1,3 +1,4 @@
+import { editingCard } from './textLocks'
 import {
   checkManifest,
   restoreWorkspace,
@@ -216,7 +217,7 @@ export async function sync(
   choices: Map<string, Choice>,
   apply: Apply,
   manual: boolean,
-  safe: () => boolean,
+  safe: (canvas?: boolean) => boolean,
 ): Promise<Conflict[]> {
   const key = checkpoint(peer, workspaceDataset)
   const saved = await store<Journal>(key)
@@ -284,9 +285,12 @@ export async function sync(
   if (changed) {
     manifestFor(output)
     const files = new Map<string, Blob>()
-    for (const { data } of Object.values(changes)) {
+    for (const [k, { data }] of Object.entries(changes)) {
+      // The server already verified every blob referenced by its current row.
+      const prior = remote[k]?.data
+      const known = new Set(prior?.objects?.map(pair => pair[1]))
       for (const hash of data?.hash ? [data.hash] : (data?.objects?.map((pair) => pair[1]) ?? [])) {
-        if (local.files.has(hash)) files.set(hash, local.files.get(hash)!)
+        if (hash !== prior?.hash && !known.has(hash) && local.files.has(hash)) files.set(hash, local.files.get(hash)!)
       }
     }
     await upload(peer, files)
@@ -344,7 +348,7 @@ export async function sync(
   return []
 }
 
-async function install(rev: Revision, before: Catalog, after: Catalog, data: ValidatedBackup, safe: () => boolean) {
+async function install(rev: Revision, before: Catalog, after: Catalog, data: ValidatedBackup, safe: (canvas?: boolean) => boolean) {
   const { manifest } = data
   const old = new Map(rev.cards.items.map((c, i) => [c.id, { ...c, token: rev.tokens[i] }]))
   const items = manifest.cards.map(({ id, title }) => ({
@@ -364,7 +368,8 @@ async function install(rev: Revision, before: Catalog, after: Catalog, data: Val
     !equal(items, rev.cards.items) ||
     !equal(manifest.library, { ...rev.library, cardPlacements: rev.library.cardPlacements ?? [] }) ||
     !equal(manifest.connections, rev.cards.connections ?? [])
-  if (!safe()) throw new Error(retry)
+  if (removed.some(c => editingCard(c.id))) throw new Error('等待本机编辑保存。')
+  if (!safe(!catalogChanged)) throw new Error(retry)
   for (const [id, canvas] of data.canvases) {
     const original = old.get(id)
     if (!original) continue
@@ -385,7 +390,7 @@ async function install(rev: Revision, before: Catalog, after: Catalog, data: Val
           ),
         }
       },
-      safe,
+      () => safe(true),
     )
     window.dispatchEvent(new CustomEvent(REFERENCE_CHANGE, { detail: original.persistenceKey }))
   }

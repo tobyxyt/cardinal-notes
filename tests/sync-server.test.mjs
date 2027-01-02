@@ -79,12 +79,40 @@ test('pairing, TLS, interruption, replay, invalid blobs and stale writes', async
   await once(secure, 'open')
   secure.send(JSON.stringify({ action: 'hello', token: paired.token, requestId: '2' }))
   assert.equal(JSON.parse((await once(secure, 'message'))[0]).data.device, paired.device)
+  const card = randomUUID(), object = randomUUID()
+  const lease = (socket, credential, release = false, target = object) =>
+    new Promise((resolve) => {
+      const requestId = randomUUID()
+      const receive = (raw) => {
+        const reply = JSON.parse(raw)
+        if (reply.id !== requestId) return
+        socket.off('message', receive)
+        resolve(reply.data.granted)
+      }
+      socket.on('message', receive)
+      socket.send(JSON.stringify({ action: 'lease', token: credential, requestId, card, object: target, release }))
+    })
+  assert.equal(await lease(desktop, token), true)
+  assert.equal(await lease(desktop, token), true)
+  assert.equal(await lease(secure, paired.token), false)
+  assert.equal(await lease(secure, paired.token, true), false)
+  assert.equal(await lease(secure, paired.token, false, randomUUID()), true)
+  await lan('publish', { token: paired.token, operation: randomUUID(), cursor: 0,
+    changes: { ['card:' + card]: { v: { [paired.device]: 1 }, data: null } } }, 423)
+  assert.equal(await lease(desktop, token, true), true)
+  assert.equal(await lease(secure, paired.token), true)
+  // A socket can remain half-open when an iPad is suspended.
+  await new Promise(resolve => setTimeout(resolve, 7100))
+  assert.equal(await lease(desktop, token), true)
+  assert.equal(await lease(desktop, token, true), true)
+  assert.equal(await lease(secure, paired.token), true)
   const revoked = once(secure, 'close')
   const pad = await lan('pair', { code }, 200)
   await lan('pair', { code }, 401)
   await lan('pull', { token: pad.token, cursor: 0 }, 200)
   await rpc('revoke')
   await revoked
+  assert.equal(await lease(desktop, token), true)
   desktop.close()
   await lan('pull', { token: pad.token, cursor: 0 }, 401)
   const hash = createHash('sha256').update('abcdef').digest('hex')

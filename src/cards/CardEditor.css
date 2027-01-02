@@ -368,3 +368,21 @@
 .font-presets button { min-width: 32px; font-variant-numeric: tabular-nums; }
 .object-panel .font-presets button[aria-pressed=true] { color: var(--accent); background: var(--selected); }
 .object-panel .card-colors { max-width: 100%; }
+
+.card-text-lock {
+  position: absolute; z-index: 3; left: 0; top: 0; transform-origin: top left; pointer-events: none;
+  outline: 1px solid color-mix(in srgb, var(--focus) 55%, transparent); outline-offset: 3px;
+}
+.card-text-lock::before {
+  content: attr(data-owner); position: absolute; bottom: calc(100% + 5px); left: -3px;
+  padding: 2px 6px 2px 22px; border-radius: 4px; background: var(--focus); color: white;
+  font: 11px/1.4 system-ui; white-space: nowrap;
+}
+.card-text-lock::after {
+  content: ''; position: absolute; bottom: calc(100% + 11px); left: 2px;
+  width: 10px; height: 7px; border: 1px solid white; border-radius: 2px;
+  box-shadow: 0 3px 0 -2px white;
+}
+.card-text-lock[data-platform='iPad']::after {
+  width: 7px; height: 10px; bottom: calc(100% + 9px); box-shadow: none;
+}

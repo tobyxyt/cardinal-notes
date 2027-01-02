@@ -36,3 +36,12 @@ function makePdf(label, pageCount = 1, withOutline = false, media = '[0 0 612 79
   )
 }
 export const PDF = makePdf('LAN').toString('base64')
+
+// Keep live tests isolated even when the user's desktop service is running.
+export const testPort = 47839
+export const testTransport = {
+  name: 'isolated-sync-service',
+  transform(code, id) {
+    if (id.endsWith('/src/sync/transport.ts')) return code.replace('127.0.0.1:47831', '127.0.0.1:' + testPort)
+  },
+}

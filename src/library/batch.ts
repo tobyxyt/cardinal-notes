@@ -1,3 +1,4 @@
+import { locksFor } from '../sync/textLocks'
 import { datasetKey } from '../dataset'
 import { CARD_LIST_KEY, loadCards, makeCard, saveCards, type Card, type CardListState } from '../cards/cardStorage'
 import { deleteCanvas, readCanvas, writeCanvas } from '../cards/canvasPersistence'
@@ -152,6 +153,8 @@ export async function deleteResources(keys: string[]) {
     const removed = new Set(index.descendants(index.roots(keys)).map(key))
     // Never delete a child added by another tab after the confirmation.
     if (removed.size !== keys.length) throw new Error('文件夹内容已变化，请重新确认删除范围。')
+    if (cards.items.some(c => removed.has('card:' + c.id) && locksFor(c.id).length))
+      throw new Error('另一台设备正在编辑此 Card，请稍后再删除。')
     const items = cards.items.filter(card => !removed.has('card:' + card.id))
     const pdfs = files.filter(file => removed.has('pdf:' + file.id))
     for (const card of items) {

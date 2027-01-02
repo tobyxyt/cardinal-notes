@@ -4,6 +4,7 @@ import { verifySavedCanvas, waitForCanvasSaves, type LiveCanvas } from '../cards
 import { WORKSPACE_LOCK } from '../dataset'
 import type { Choice, Conflict, Entry } from './merge'
 import { bridge, listen, call, native, pair, type Peer, type Nearby } from './transport'
+import { pendingReleases } from './textLocks'
 import './sync.css'
 
 const key = 'cardinal-notes:peer'
@@ -80,7 +81,7 @@ export default function SyncPanel(props: Props) {
       running.current = false
       if (queued.current) {
         queued.current = false
-        window.setTimeout(() => schedule.current(false), 60)
+        window.setTimeout(() => schedule.current(false), 8)
       }
       setWorking(false)
     }
@@ -147,7 +148,11 @@ export default function SyncPanel(props: Props) {
       throw new Error('连接请求已过期。')
     })
   }
-  function idle() {
+  function idle(canvas = false) {
+    // The native text field owns its caret. Only unrelated canvas changes may
+    // enter while it is focused. Workspace replacement still requires full idle.
+    if (canvas && document.activeElement?.classList.contains('card-text-input'))
+      return !document.hidden && !pointers.current.size
     return (
       !document.hidden &&
       !pointers.current.size &&
@@ -167,6 +172,7 @@ export default function SyncPanel(props: Props) {
       await navigator.locks.request('cardinal-notes:sync', { ifAvailable: true }, async (lock) => {
         if (!lock) throw new Error('另一标签页正在同步。')
         const { sync } = await import('./workspace')
+        const release = pendingReleases()
         const version = writes.current
         const result = await sync(
           peer,
@@ -195,10 +201,11 @@ export default function SyncPanel(props: Props) {
             }
           },
           manual,
-          () => manual || idle(),
+          (canvas) => manual || idle(canvas),
         )
         setConflicts(result)
         if (!result.length) {
+          release()
           if (version === writes.current) setDirty(false)
           setChoices(new Map())
           setMessage('已同步 · ' + new Date().toLocaleTimeString())
@@ -234,17 +241,18 @@ export default function SyncPanel(props: Props) {
         timer = window.setTimeout(() => {
           timer = 0
           schedule.current(false)
-        }, 55)
+        }, 4)
     }
     function activity(e: Event) {
       lastInput.current = Date.now()
+      if (e.type === 'pointerup' || e.type === 'pointercancel') lastInput.current = 0
       if (e instanceof PointerEvent) {
         if (e.type === 'pointerdown') pointers.current.add(e.pointerId)
         else pointers.current.delete(e.pointerId)
       }
     }
     const events = ['pointerdown', 'pointerup', 'pointercancel', 'keydown', 'wheel', 'input', 'scroll']
-    const wake = ['online', 'focus', 'notes-changed', 'visibilitychange']
+    const wake = ['online', 'focus', 'notes-changed', 'text-edit-ended', 'visibilitychange']
     events.forEach((e) => window.addEventListener(e, activity, true))
     wake.forEach((e) => window.addEventListener(e, soon, true))
     let discovery = 0

@@ -103,7 +103,7 @@ export default function CardEditor(props: Props) {
         const session = await openCanvas(persistenceKey)
         if (disposed) return
         current = createEditor(element, {
-          history: session.history, externalPaper: true,
+          cardId: id, history: session.history, externalPaper: true,
           checkPasteResources,
           showPaste: (point, paste) => setMenu({ ...point, paste }),
           hidePaste: () => setMenu(undefined),

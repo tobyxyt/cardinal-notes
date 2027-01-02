@@ -25,7 +25,7 @@ function caret(field: HTMLElement, point?: Point) {
 // Mount and focus inside the initiating pointer/touch handler, before any async
 // state update. WebKit needs the live gesture to present the software keyboard.
 export function openText(host: HTMLElement, data: TextData, transform: Transform, view: Viewport,
-                         point: Point | undefined, save: (text: string) => void) {
+                         point: Point | undefined, save: (text: string, final: boolean) => void) {
   const field = host.ownerDocument.createElement('div')
   field.className = 'card-text-input'
   field.setAttribute('role', 'textbox')
@@ -49,12 +49,31 @@ export function openText(host: HTMLElement, data: TextData, transform: Transform
   place(view)
   host.append(field)
   let done = false
+  let composing = false
+  let timer: number | undefined
+  function read() {
+    const text = field.innerText.replace(/\r/g, '')
+    return text.trim() ? text : ''
+  }
+  function queue() {
+    if (done || composing || timer !== undefined) return
+    timer = window.setTimeout(() => {
+      timer = undefined
+      if (!done && !composing) save(read(), false)
+    }, 500)
+  }
+  field.addEventListener('compositionstart', () => { composing = true })
+  field.addEventListener('compositionend', () => { composing = false; queue() })
+  field.addEventListener('input', event => {
+    if (!(event as InputEvent).isComposing) queue()
+  })
   function close() {
     if (done) return
     done = true
-    const text = field.innerText.replace(/\r/g, '')
+    clearTimeout(timer)
+    const text = read()
     field.remove()
-    save(text.trim() ? text : '')
+    save(text, true)
   }
   field.addEventListener('keydown', event => {
     event.stopPropagation()

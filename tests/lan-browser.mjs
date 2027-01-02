@@ -1,4 +1,5 @@
 import { chromium, expect } from '@playwright/test'
+import { testPort, testTransport } from './sync-fixture.mjs'
 import { createServer } from 'vite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -8,7 +9,7 @@ import assert from 'node:assert/strict'
 import { PDF } from './sync-fixture.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'cardinal-lan-'))
-const vite = await createServer({ server: { port: 4173, host: '127.0.0.1', strictPort: true } })
+const vite = await createServer({ plugins: [testTransport], server: { port: 4173, host: '127.0.0.1', strictPort: true } })
 const browser = await chromium.launch({ channel: 'chrome' })
 let server
 const open = async () => {
@@ -73,7 +74,7 @@ async function rename(page, name) {
 }
 try {
   await vite.listen()
-  server = await serve(dir, 47831, 0)
+  server = await serve(dir, testPort, 0)
   const a = await open(),
     b = await open()
   await a.evaluate(async (pdf) => {
@@ -120,7 +121,7 @@ try {
   await button(a, '配对 iPad').click()
   await expect(a.locator('.lan-dialog img')).toBeVisible()
   server.close()
-  server = await serve(dir, 47831, 0)
+  server = await serve(dir, testPort, 0)
   await pair(b)
   let resumed = false
   await b.route('**/v1', async (route) => {

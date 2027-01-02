@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
+import { connectLocks, receiveLocks } from './textLocks'
 import type { Rows } from './merge'
 
 export type Peer = { address: string; pin: string; device: string; token: string }
@@ -44,6 +45,7 @@ export async function call<T>(peer: Peer, action: string, params: object = {}): 
     status = response.status
     text = await response.text()
   }
+  if (status === 423) throw new Error('另一台设备正在编辑文字，结束后自动重试。')
   if (status === 503) throw new Error('请先打开 Windows 上的 Cardinal Notes 并等待连接。')
   if (status === 401) throw new Error('配对码已失效或设备已解除，请重新配对。')
   if (status === 409) throw new Error('同步期间版本发生变化，稍后自动重试。')
@@ -96,6 +98,14 @@ async function encode(blob: Blob) {
 }
 
 export async function upload(peer: Peer, blobs: Map<string, Blob>) {
+  if (!blobs.size) return
+  // Small immutable deltas can go straight to the idempotent batch endpoint.
+  if (channel?.ready && channel.token === peer.token && blobs.size <= 8 &&
+      [...blobs.values()].every(blob => blob.size <= 65536)) {
+    const items = await Promise.all([...blobs].map(async ([hash, blob]) => [hash, await encode(blob)]))
+    await call(peer, 'batchWrite', { items })
+    return
+  }
   const missing = await call<[string, number][]>(peer, 'missing', { hashes: [...blobs.keys()] })
   const items: [string, string][] = []
   let size = 0
@@ -184,6 +194,7 @@ export function listen(peer: Peer, notify: () => void, offline: () => void) {
     let socket: WebSocket | undefined,
       ended = false,
       remove: (() => void) | undefined
+    let releaseLocks: (() => void) | undefined
     const current: Channel = {
       token: peer.token,
       ready: false,
@@ -200,7 +211,8 @@ export function listen(peer: Peer, notify: () => void, offline: () => void) {
     }
     function packet(raw: string) {
       if (ended) return
-      const { id, event, status, data, code } = JSON.parse(raw)
+      const { id, event, status, data, code, active } = JSON.parse(raw)
+      if (event === 'locks') return receiveLocks(active, peer.device)
       if (event === 'changed') return notify()
       if (event === 'request') {
         const allow = confirm('iPad 请求同步全部笔记。请核对两端验证码 ' + code + '，一致才允许。')
@@ -211,7 +223,8 @@ export function listen(peer: Peer, notify: () => void, offline: () => void) {
       if (!req) return
       clearTimeout(req.timer)
       pending.delete(id)
-      if (status === 200) req.resolve(data)
+      if (status === 423) req.reject(new Error('另一台设备正在编辑文字，结束后自动重试。'))
+      else if (status === 200) req.resolve(data)
       else
         req.reject(
           new Error(
@@ -227,6 +240,7 @@ export function listen(peer: Peer, notify: () => void, offline: () => void) {
       if (ended) return
       ended = true
       if (channel === current) channel = undefined
+      releaseLocks?.()
       remove?.()
       socket?.close()
       if (native) void bridge.close({ session }).catch(() => {})
@@ -248,6 +262,10 @@ export function listen(peer: Peer, notify: () => void, offline: () => void) {
       if (ended) return
       current.ready = true
       channel = current
+      releaseLocks = connectLocks((target, release) => {
+        void current.ask(JSON.stringify({ token: peer.token, action: 'lease', ...target, release }))
+          .catch(() => { /* The versioned sync path also works with older servers. */ })
+      })
       notify()
     }
     if (native) {

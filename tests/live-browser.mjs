@@ -1,4 +1,5 @@
 import { chromium, expect } from '@playwright/test'
+import { testPort, testTransport } from './sync-fixture.mjs'
 import { createServer } from 'vite'
 import { serve } from '../scripts/sync-server.mjs'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -7,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 const dir = mkdtempSync(join(tmpdir(), 'live-notes-'))
-const web = await createServer({ mode: 'test', server: { host: '127.0.0.1', port: 4173, strictPort: true } })
+const web = await createServer({ plugins: [testTransport], mode: 'test', server: { host: '127.0.0.1', port: 4173, strictPort: true } })
 const browser = await chromium.launch({ channel: 'chrome' })
 let server
 const id = randomUUID()
@@ -49,10 +50,10 @@ const draw = (p) =>
   )
 try {
   await web.listen()
-  server = await serve(dir, 47831, 0)
+  server = await serve(dir, testPort, 0)
   const a = await open()
   server.close()
-  server = await serve(dir, 47831, 0)
+  server = await serve(dir, testPort, 0)
   const b = await open()
   await expect(a.locator('.lan-trigger i')).toHaveAttribute('data-state', 'ok', { timeout: 10000 })
   await a.locator('.lan-trigger').click()
@@ -68,6 +69,60 @@ try {
   await expect.poll(() => ids(b)).toEqual([second])
   await a.evaluate(() => window.originalEditor.redo())
   await expect.poll(() => ids(b)).toEqual([first, second])
+  await a.keyboard.press('Escape')
+  const startText = (page, id) => page.evaluate((id) => {
+    const editor = window.originalEditor
+    editor.startText({ x: 220, y: 180 }, editor.committedDocument.objects.find(o => o.id === id))
+  }, id)
+  const field = a.locator('.card-text-input')
+  const textOn = page => page.evaluate(() => window.originalEditor.committedDocument.objects
+    .filter(o => o.type === 'text').map(o => o.data.text))
+  await startText(a)
+  await field.fill('开始')
+  await expect.poll(() => textOn(b)).toEqual(['开始'])
+  const textId = (await ids(b)).at(-1)
+  await expect(b.locator('.card-text-lock')).toHaveCount(1)
+  await startText(b, textId)
+  await expect(b.locator('.card-text-input')).toHaveCount(0)
+  await b.evaluate(id => window.originalEditor.removeObjects([id]), textId)
+  assert.ok((await ids(b)).includes(textId))
+  await field.dispatchEvent('compositionstart')
+  await field.fill('开始pin')
+  const before = await a.evaluate(() => getSelection().focusOffset)
+  const times = []
+  for (let i = 0; i < 5; i++) {
+    const time = Date.now()
+    const stroke = await draw(b)
+    await a.waitForFunction(id => window.originalEditor.committedDocument.objects.some(o => o.id === id), stroke,
+      { timeout: 2000, polling: 5 })
+    times.push(Date.now() - time)
+  }
+  console.log('Ink during composition (ms)', times)
+  await a.waitForTimeout(550)
+  assert.deepEqual(await textOn(b), ['开始'])
+  await expect(field).toBeFocused()
+  assert.equal(await a.evaluate(() => getSelection().focusOffset), before)
+  await field.fill('开始拼')
+  await field.dispatchEvent('compositionend')
+  await expect.poll(() => textOn(b)).toEqual(['开始拼'])
+  await field.fill('开始拼写')
+  await field.press('Escape')
+  await expect.poll(() => textOn(b)).toEqual(['开始拼写'])
+  await expect(b.locator('.card-text-lock')).toHaveCount(0)
+  await a.evaluate(() => window.originalEditor.undo())
+  await expect.poll(() => textOn(b)).toEqual([])
+  assert.equal((await ids(a)).length, 7)
+  await a.evaluate(() => window.originalEditor.redo())
+  await expect.poll(() => textOn(b)).toEqual(['开始拼写'])
+  await startText(b, textId)
+  await b.locator('.card-text-input').fill('接手')
+  await expect.poll(() => textOn(a)).toEqual(['接手'])
+  await startText(a)
+  await field.fill('独立输入')
+  await expect.poll(() => textOn(b)).toEqual(['接手', '独立输入'])
+  await b.locator('.card-text-input').press('Escape')
+  await field.press('Escape')
+  console.log('Typing, lease, IME, independent edits, grouped undo and handoff passed')
   await a.evaluate(async () => {
     const { loadCards, saveCards } = await import('/src/cards/cardStorage.ts')
     const c = loadCards()
